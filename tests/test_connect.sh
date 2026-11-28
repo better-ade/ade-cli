@@ -437,7 +437,9 @@ connect_hostile() {   # AC10
   fresh; connect_fixture; local x esc; esc="$(printf '\033')"
   for x in "-rf" "a/b" "a b" "$(printf 'a\nb')" "$(printf 'a\033[31mb')" "../x" "Jira" "" "--help" "$(printf 'a\tb')"; do
     for c in "" status disconnect; do
-      pty_run 'y\n' bash "$ADE" connect $c "$x" > "$T/out" 2>&1; assert_eq "$?" 2 "[$c $x] refused"
+      pty_run 'y\n' bash "$ADE" connect $c "$x" > "$T/out" 2>&1; rc=$?
+      if [ "$x" = --help ]; then assert_eq "$rc" 0 "[$c $x] is connect's help (A29)"; assert_contains "$T/out" "ade connect [<service>" "[$c $x] the entry"
+      else assert_eq "$rc" 2 "[$c $x] refused"; fi
       LC_ALL=C grep -q "$esc" "$T/out" && fail "[$c $x] printed an escape"
     done
   done

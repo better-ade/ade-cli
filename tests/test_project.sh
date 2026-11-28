@@ -331,6 +331,7 @@ non_repo_fails_alone() {   # AC7: a failure for one does not stop the others
   proj_fixture; mkdir "$T/plain"; : > "$T/file"; mkrepo "$T/src/good"; mkrepo "$T/src/pipe|d"
   run "$T/none" project add "$T/plain" "$T/nope" "$T/file" "" "$T/src/pipe|d" "$T/src/good" --no-init; is 1 "five bad, one good"
   assert_contains "$T/out" "plain is not in a git repository" "a folder that is not a repo"
+  assert_not_contains "$T/out" "DeprecationWarning" "no Python warning (A29 AC7)"
   assert_contains "$T/out" "nope is not a folder here, nor a git URL or owner/repo" "a path that is not there"
   assert_contains "$T/out" "file is a file, not a repo" "a file"
   assert_contains "$T/out" "an empty name is not a repo" "an empty argument"

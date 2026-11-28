@@ -14,7 +14,13 @@ die() { echo "ade: $2" >&2; exit "$1"; }
 
 usage() {
   cat <<'HELP'
-usage: ade <command> [args]
+usage: ade <command> [args]; ade <command> --help: that command's own entry
+
+Start here:
+    ade setup                the guide, one step at a time: your hub, sign-ins and keys (resumes where you are)
+    ade                      your workspace: the hub and its agents, a tab each
+    ade work [<folder>]      start or resume a work session
+    ade project add <path>   load a repo you already have into the hub as a project
 
 Hub commands (run the hub's bin/ scripts):
   work        start or resume a work session (bin/work)
@@ -116,7 +122,26 @@ find_hub() {
       # shellcheck disable=SC2088  # the message names the file as the user writes it
       die 2 "~/.config/ade/hub points to $h, which is not a hub"; fi
   fi
-  die 2 "no hub found: set ADE_HUB, run ade inside a hub, or put the hub's path in ~/.config/ade/hub (no hub yet: ade hub new <name>)"
+  die 2 "$(no_hub_msg)"
+}
+# no_hub_msg: ade setup first; then the hubs ~/.config/ade/hubs knows that exist (at most 5), else ade hub new
+no_hub_msg() {
+  local p n=0 more=0 list=""
+  echo "no hub found; start with: ade setup"
+  if [ -f "$HOME/.config/ade/hubs" ]; then
+    while IFS= read -r p; do
+      case "$p" in ""|*[[:cntrl:]]*) continue ;; esac; is_hub "$p" || continue
+      [ "$n" -lt 5 ] || { more=1; break; }; n=$((n + 1))
+      case "$p" in *[!A-Za-z0-9_./@%+=:,-]*) list="$list    ade hub use $(shq "$p")"$'\n' ;;
+        *) list="$list    ade hub use $(tilde "$p")"$'\n' ;; esac
+    done < "$HOME/.config/ade/hubs"
+  fi
+  if [ "$n" -gt 0 ]; then
+    printf '  or use a hub ade knows:\n%s' "$list"; [ "$more" = 0 ] || echo "    (more: ade hub list)"
+    echo "  or set ADE_HUB, run ade inside a hub, or put the hub's path in ~/.config/ade/hub"
+  else
+    echo "  or set ADE_HUB, run ade inside a hub, or put the hub's path in ~/.config/ade/hub (no hub yet: ade hub new <name>)"
+  fi
 }
 
 run_hub() {   # $1 = script name under bin/
@@ -7249,11 +7274,11 @@ proj_url() {
 import re, sys
 mode, u = sys.argv[1], re.sub(r"[\x00-\x20\x7f]", "", sys.argv[2])
 if mode == "shown":
-    u = re.split(r"[?#]", u, 1)[0]
+    u = re.split(r"[?#]", u, maxsplit=1)[0]
     print("<hidden>@" + u.rsplit("@", 1)[1] if "@" in u else u); sys.exit(0)
 hidden = "(remote hidden: it held a credential)"
 simple = lambda x: x if re.match(r"^[A-Za-z0-9._-]{1,64}$", x) else ""
-u = re.split(r"[?#]", u, 1)[0]
+u = re.split(r"[?#]", u, maxsplit=1)[0]
 m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(.*)$", u)
 scheme = user = host = port = path = ""
 if m and m.group(1).lower() != "file":
@@ -8188,6 +8213,50 @@ EOF
   [ "$tg" = 0 ] || shot_tg "$out" "$cap"
 }
 
+# story A29: every command the dispatcher below knows, for ade <cmd> --help and the unknown-command line
+ADE_COMMANDS="setup work status project hub claude home ui dash web files view docs shot keys chat dispatch notify method
+models roles doctor sync context agent-run orchestrator clean reset uninstall update restore init agent skills connect
+open version help"
+is_command() { case "$1" in ""|*[!a-z-]*) return 1 ;; esac; case " $ADE_COMMANDS " in *[[:space:]]"$1"[[:space:]]*) return 0 ;; esac; return 1; }
+# edit_distance <a> <b>: the Levenshtein distance (short words only)
+edit_distance() {
+  local a="$1" b="$2" i j la=${#1} lb=${#2} cost del ins sub; local -a prev cur
+  for ((j = 0; j <= lb; j++)); do prev[j]=$j; done
+  for ((i = 1; i <= la; i++)); do
+    cur=("$i")
+    for ((j = 1; j <= lb; j++)); do
+      [ "${a:i-1:1}" = "${b:j-1:1}" ] && cost=0 || cost=1
+      del=$((prev[j] + 1)); ins=$((cur[j-1] + 1)); sub=$((prev[j-1] + cost))
+      [ "$ins" -lt "$del" ] && del=$ins; [ "$sub" -lt "$del" ] && del=$sub; cur[j]=$del
+    done
+    prev=("${cur[@]}")
+  done
+  echo "${prev[lb]}"
+}
+# close_command <word>: the command it most likely meant (edit distance at most 2 and less than its length, else a
+# command it is a prefix of, from 3 letters), or nothing
+close_command() {
+  local w c d best="" bd=3
+  w="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"; [ ${#w} -le 20 ] || return 0
+  for c in $ADE_COMMANDS; do
+    d="$(edit_distance "$w" "$c")"; [ "$d" -lt "$bd" ] && [ "$d" -lt ${#w} ] && { bd=$d; best=$c; }
+  done
+  if [ -z "$best" ] && [ ${#w} -ge 3 ]; then
+    for c in $ADE_COMMANDS; do case "$c" in "$w"*) best=$c; break ;; esac; done
+  fi
+  printf '%s' "$best"
+}
+unknown_command() {   # <word>: one line, exit 2
+  local c; c="$(close_command "$1")"
+  die 2 "unknown command: $(plain "$1")${c:+ (did you mean $c?)}; ade help lists every command"
+}
+# command_help <cmd>: that command's own entry from ade help (project and shot keep their fuller help)
+command_help() {
+  case "$1" in project) project_help; return ;; shot) shot_help; return ;; esac
+  usage | awk -v c="  $1 " 'f && /^   / { print; next } f { exit } index($0, c) == 1 { f = 1; print }'
+  echo "(ade help lists every command)"
+}
+
 cmd_version() {
   local v="$ADE_VERSION"
   local p="$0" l
@@ -8199,6 +8268,13 @@ cmd_version() {
 file_urls_ok && echo "ade: test mode (ADE_TEST_SUITE and ADE_TEST_ALLOW_FILE_URLS): file:// URLs are allowed; for the test suite only" >&2
 bun_path
 cmd="${1:-}"; [ $# -gt 0 ] && shift
+# A29: help before any other check runs (no hub lookup, git check or update check), and an unknown command in one line
+case "$cmd" in
+  ""|version|--version|-v|--help|-h) ;;
+  help) case "${1:-}" in ""|--help|-h) ;; *) is_command "$1" || unknown_command "$1"; command_help "$1"; exit 0 ;; esac ;;
+  *) is_command "$cmd" || unknown_command "$cmd"
+    for a in "$@"; do case "$a" in --) break ;; --help|-h) command_help "$cmd"; exit 0 ;; esac; done ;;
+esac
 case "$cmd" in   # A12: the daily update check, never for the commands tmux and ade itself run all the time
   version|--version|-v|help|--help|-h|update|web) ;;
   ui) { [ $# -eq 0 ] || [ "$1" = --detach ]; } && update_check ;;
@@ -8240,6 +8316,6 @@ case "$cmd" in
   shot) cmd_shot "$@" ;;
   version|--version|-v) cmd_version ;;
   help|--help|-h) usage ;;
-  *) usage >&2; die 2 "unknown command: $cmd" ;;
+  *) unknown_command "$cmd" ;;
 esac
 # ade: end of file (ade update checks this line; keep it last)
