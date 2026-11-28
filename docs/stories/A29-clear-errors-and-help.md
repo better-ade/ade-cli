@@ -23,7 +23,9 @@ A sandboxed new-user walkthrough of ade 0.2.16 found five rough edges:
    letters of one command); otherwise it is left out.
 2. `ade <cmd> --help`, `ade <cmd> -h` (anywhere before a `--`) and `ade help <cmd>` print that command's own entry
    from `ade help` and exit 0, before any other check runs (no hub lookup, no git check, no update check). A command
-   that runs a hub `bin/` script prints ade's entry; the script is not run. `project` and `shot` keep their own fuller
+   that hands off to a hub `bin/` script (dispatch, notify, method, models, roles, sync, context, chat, doctor,
+   agent-run) passes `--help` to that script when a hub is found, so its own help shows; with no hub it prints ade's
+   entry (review fix). `work` and `status` print ade's entry. A `-h` that is an option's value (`--prompt -h`) is not help. `project` and `shot` keep their own fuller
    help. `ade help <unknown>` is the unknown-command line. `ade connect --help` is connect's help (exit 0), no longer
    a refused service name (A16 AC10's hostile names are still refused).
 3. `ade --help` starts with a short "Start here" block (`ade setup`, `ade`, `ade work`, `ade project add`); the full
