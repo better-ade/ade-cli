@@ -307,6 +307,34 @@ no_hub_lists_known_hubs() {   # AC8
   assert_eq "$(grep -c 'ade hub use' "$T/out")" 5 "at most 5"; assert_contains "$T/out" "ade hub list" "the rest: ade hub list"
 }
 
-ALL="no_conflict_markers suite_guard tests_clean_up finds_hub passes_args_to_hub status_and_missing_script no_hub init_copies_method init_never_overwrites agent_list_and_add skills_add_calls_claude open_inside_ade_only install_and_version exports_hub not_executable config_file_hub init_rerun_new_tag project_root fetch_errors init_installs_templates install_templates_guard symlinked_version unknown_command_one_line unknown_command_no_guess command_help_flags help_before_checks help_does_not_run_script help_start_here no_positional_maxsplit no_hub_lists_known_hubs"
+help_reaches_hub_script() {   # A29 fix round: a command that hands off to a hub script keeps the script's own help
+  fresh; make_hub "$T/hub" hub
+  for s in dispatch notify method models roles sync context chat agent doctor; do
+    printf '#!/bin/bash\necho "own help of bin/%s: $*"\n' "$s" > "$T/hub/bin/$s"; chmod +x "$T/hub/bin/$s"
+  done
+  for c in dispatch notify method models roles sync context chat agent-run doctor; do
+    s="$c"; [ "$c" = agent-run ] && s=agent
+    for f in --help -h; do
+      ADE_HUB="$T/hub" bash "$ADE" "$c" "$f" > "$T/o" 2>&1; assert_eq "$?" 0 "$c $f in a hub: exit 0"
+      assert_contains "$T/o" "own help of bin/$s: $f" "$c $f: the script's own help"
+    done
+  done
+  ADE_HUB="$T/hub" bash "$ADE" chat send -h > "$T/o" 2>&1; assert_contains "$T/o" "own help of bin/chat: send -h" "chat send -h reaches the script"
+  mkdir -p "$T/nowhere"; cd "$T/nowhere" || exit 1
+  for c in sync doctor agent-run notify; do
+    bash "$ADE" "$c" --help > "$T/o" 2>&1; assert_eq "$?" 0 "$c --help with no hub: exit 0"
+    assert_contains "$T/o" "  $c " "$c --help with no hub: ade's entry"; assert_not_contains "$T/o" "no hub found" "$c: no hub lookup error"
+  done
+}
+help_not_an_option_value() {   # A29 fix round: -h or --help that is an option's value is not help
+  fresh; stub_claude; make_hub "$T/hub" hub; export ADE_HUB="$T/hub"
+  bash "$ADE" work x --prompt -h > "$T/o" 2>&1; assert_contains "$T/o" "hub work" "--prompt -h: bin/work runs"
+  assert_contains "$T/o" "arg:-h" "-h is the prompt"; assert_not_contains "$T/o" "start or resume a work session" "not help"
+  bash "$ADE" work x --prompt --help > "$T/o" 2>&1; assert_contains "$T/o" "arg:--help" "--prompt --help: the prompt"
+  bash "$ADE" work x --prompt hi -h > "$T/o" 2>&1; assert_contains "$T/o" "start or resume a work session" "a later -h is still help"
+  assert_not_contains "$T/o" "hub work" "and bin/work does not run"
+}
+
+ALL="no_conflict_markers suite_guard tests_clean_up finds_hub passes_args_to_hub status_and_missing_script no_hub init_copies_method init_never_overwrites agent_list_and_add skills_add_calls_claude open_inside_ade_only install_and_version exports_hub not_executable config_file_hub init_rerun_new_tag project_root fetch_errors init_installs_templates install_templates_guard symlinked_version unknown_command_one_line unknown_command_no_guess command_help_flags help_before_checks help_does_not_run_script help_start_here no_positional_maxsplit no_hub_lists_known_hubs help_reaches_hub_script help_not_an_option_value"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok

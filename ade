@@ -8250,6 +8250,25 @@ unknown_command() {   # <word>: one line, exit 2
   local c; c="$(close_command "$1")"
   die 2 "unknown command: $(plain "$1")${c:+ (did you mean $c?)}; ade help lists every command"
 }
+# help_asked <arg>...: a --help or -h before any --, and not the value of an option that takes one (--prompt -h is a
+# prompt); --tg takes a caption only when it does not start with --, as ade shot reads it
+HELP_VALUE_OPTS=" --prompt --claude --provider --model --role --agent --agent-model --effort --ticket --name --folder --dir
+ --from --owner --client --persona --repo --mode --as --set --reply-to --hub --label --cwd --port --scan --bar --tab-name "
+help_asked() {
+  local a last=""
+  for a in "$@"; do
+    case "$a" in --) return 1 ;; esac
+    case "$last" in --tg) case "$a" in --*) ;; *) last=""; continue ;; esac ;; esac
+    case "$HELP_VALUE_OPTS" in *[[:space:]]"$last"[[:space:]]*) [ -n "$last" ] && { last=""; continue; } ;; esac
+    case "$a" in --help|-h) return 0 ;; esac
+    last="$a"
+  done
+  return 1
+}
+# hub_script_of <cmd>: the hub bin/ script a command hands off to (its own --help is the script's), else nothing
+hub_script_of() {
+  case "$1" in dispatch|notify|method|models|roles|sync|context|chat|doctor) printf '%s' "$1" ;; agent-run) printf agent ;; esac
+}
 # command_help <cmd>: that command's own entry from ade help (project and shot keep their fuller help)
 command_help() {
   case "$1" in project) project_help; return ;; shot) shot_help; return ;; esac
@@ -8273,7 +8292,11 @@ case "$cmd" in
   ""|version|--version|-v|--help|-h) ;;
   help) case "${1:-}" in ""|--help|-h) ;; *) is_command "$1" || unknown_command "$1"; command_help "$1"; exit 0 ;; esac ;;
   *) is_command "$cmd" || unknown_command "$cmd"
-    for a in "$@"; do case "$a" in --) break ;; --help|-h) command_help "$cmd"; exit 0 ;; esac; done ;;
+    if help_asked "$@"; then   # a hub script's own help when a hub is found (no other check), else ade's entry
+      s="$(hub_script_of "$cmd")"
+      if [ -n "$s" ] && h="$( (find_hub) 2> /dev/null)" && [ -x "$h/bin/$s" ]; then HUB="$h"; export HUB; exec "$h/bin/$s" "$@"; fi
+      command_help "$cmd"; exit 0
+    fi ;;
 esac
 case "$cmd" in   # A12: the daily update check, never for the commands tmux and ade itself run all the time
   version|--version|-v|help|--help|-h|update|web) ;;
