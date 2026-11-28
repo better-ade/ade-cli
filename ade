@@ -321,7 +321,7 @@ cmd_agent() {
 # skills on the fly (story A7): BMAD skills via .claude/settings.json skillOverrides (absent = on, "name-only",
 # "off"), ade-skills plugins via the marketplace file and the project's enabledPlugins
 ADE_SKILLS_REPO="${ADE_SKILLS_REPO:-https://github.com/better-ade/ade-skills}"
-ADE_SKILLS_REF="${ADE_SKILLS_REF:-v0.9.0}"   # pinned like the other repos; ADE_SKILLS_REF overrides
+ADE_SKILLS_REF="${ADE_SKILLS_REF:-v0.10.0}"   # pinned like the other repos; ADE_SKILLS_REF overrides
 SKILLS_USAGE="usage: ade skills list | add <plugin> | enable <skill> | disable <skill> | search <word>"
 
 # skills_py <op> <project> [args]: the one place that reads and writes the settings (atomic; other keys kept)
