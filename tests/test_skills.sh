@@ -101,6 +101,7 @@ released_plugins() {
   case "$1" in
     v0.1.0) echo "git browser" ;;
     v0.9.0) echo "git browser ade notes fde clickup jira linear orgo guard" ;;
+    v0.10.0) echo "git browser ade notes fde clickup jira linear orgo google-drive guard" ;;
     *) return 1 ;;
   esac
 }
