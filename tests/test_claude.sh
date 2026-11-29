@@ -69,6 +69,28 @@ hub_claude_settings() {   # review: HUB_CLAUDE, HUB_CLAUDE_CONFIG_DIR, opus[1m] 
   [ ! -e "$T/hub/.claude/settings.json" ] || fail "settings untouched when claude is missing"
 }
 
-ALL="hub_claude_settings runs_claude_at_root enables_ade_plugin folder_is_work passthrough_and_refusal no_hub"
+hub_path_wins() {   # A35 AC1: a hub path names the hub, whatever ADE_HUB says
+  fresh; claude_hub; make_hub "$T/hub2" beta; printf 'HUB_NAME=beta\n' > "$T/hub2/hub.conf"; mkdir -p "$T/elsewhere"
+  out=$(cd "$T/hub2" && bash "$ADE" claude . 2> /dev/null) || fail "exit ."; echo "$out" > "$T/out"
+  assert_contains "$T/out" "pwd:$T/hub2" ". runs at this hub's root"; assert_contains "$T/out" "arg:beta" "this hub's Remote Control name"
+  assert_not_contains "$T/out" "arg:acme" "not the ADE_HUB hub"
+  out=$(cd "$T/elsewhere" && bash "$ADE" claude "$T/hub2" -- --resume 2> /dev/null) || fail "exit path"; echo "$out" > "$T/out"
+  assert_contains "$T/out" "pwd:$T/hub2" "a hub path from elsewhere"; assert_eq "$(echo "$out" | tail -1)" "arg:--resume" "-- args pass through"
+  out=$(cd "$T/elsewhere" && bash "$ADE" claude "$T/hub2" projects/x 2> /dev/null); assert_eq "$out" "beta work
+arg:projects/x" "a hub then a folder: that hub's bin/work"
+  out=$(cd "$T/hub" && bash "$ADE" claude projects/x); assert_eq "$out" "hub work
+arg:projects/x" "a folder that is not a hub is still ade work"
+}
+
+warns_on_other_hub() {   # A35 AC2: ADE_HUB still wins with no path, but ade says so
+  fresh; claude_hub; make_hub "$T/hub2" beta; printf 'HUB_NAME=beta\n' > "$T/hub2/hub.conf"
+  (cd "$T/hub2/bin" && bash "$ADE" claude) > "$T/out" 2> "$T/err" || fail "exit"
+  assert_contains "$T/out" "pwd:$T/hub" "ADE_HUB still picks the hub"
+  assert_contains "$T/err" "$T/hub2" "names this folder's hub"; assert_contains "$T/err" "ade claude ." "says how to open it"
+  (cd "$T/hub" && bash "$ADE" claude) > "$T/out" 2> "$T/err" || fail "exit same"
+  assert_eq "$(cat "$T/err")" "" "no note when they agree"
+}
+
+ALL="hub_claude_settings runs_claude_at_root enables_ade_plugin folder_is_work passthrough_and_refusal no_hub hub_path_wins warns_on_other_hub"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok
