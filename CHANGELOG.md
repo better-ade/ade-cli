@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.17
+- Clearer errors and help for a new user (A29): an unknown command is one line, with "did you mean" for a close
+  match. `ade <command> --help`, `-h` and `ade help <command>` show that command's help before anything else runs;
+  for a command that runs a hub script, the hub script's own help follows. `ade --help` opens with a Start here
+  block. "no hub found" leads with `ade setup` and lists your known hubs with `ade hub use <path>`.
+- The set-up guide says each hub gets its own Telegram bot, and that a key never goes into a chat (A28).
+- `ade` reads ade-skills v0.10.0 by default, which adds the google-drive plugin and its connector recipe (A32).
+- README: `ade hub use` in the quick start, the seven setup steps, and GLM and Muse marked as not yet supported.
+
 ## 0.2.16
 - `ade ui` with the mouse (U5): the bar ends in `[+ agent] [tickets] [files] [approve] [dash] [? keys]`, each running
   what its key runs (one table drives both), or `[+] [≡ menu]` under 100 columns. `[≡ menu]` or a right click on the
