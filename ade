@@ -3934,8 +3934,10 @@ self_rollback() {   # ade update --rollback: the kept previous version (.ade.pre
 RESTART_NEEDED=0
 hub_update() {   # <hub> <check>: git pull --ff-only, then bin/method sync; 1 = refused (the hub is unchanged)
   local h="$1" up old new rs st f
+  HUB_SKIPPED=1
   git -C "$h" rev-parse --show-toplevel > /dev/null 2>&1 || { echo "hub: not a git repository; skipped"; return 0; }
-  up="$(git -C "$h" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2> /dev/null)" || { echo "hub: no upstream branch; skipped"; return 0; }
+  HUB_SKIPPED=0   # a hub with no upstream still gets the updater (it applies here and pushes nothing)
+  up="$(git -C "$h" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2> /dev/null)" || { echo "hub: no upstream branch; nothing to pull"; return 0; }
   old="$(git -C "$h" rev-parse HEAD)"
   if [ "$2" = 1 ]; then
     rs="$(git -C "$h" ls-remote "${up%%/*}" "refs/heads/${up#*/}" 2> /dev/null < /dev/null | awk '{ print $1; exit }')"
@@ -3946,6 +3948,10 @@ hub_update() {   # <hub> <check>: git pull --ff-only, then bin/method sync; 1 = 
   st="$(git -C "$h" status --porcelain --untracked-files=no 2> /dev/null)"
   [ -z "$st" ] || { echo "hub: it has local changes (git status); commit or stash them, then ade update again; the hub is unchanged"; return 1; }
   git -C "$h" fetch -q 2> /dev/null < /dev/null || { echo "hub: could not fetch (offline?); unchanged"; return 0; }
+  if ! git -C "$h" merge-base --is-ancestor HEAD "$up" && git -C "$h" merge-base --is-ancestor "$up" HEAD; then
+    echo "hub: $(git -C "$h" rev-list --count "$up..HEAD") commit(s) ahead of $up, not pushed yet; git push (or bin/sync) shares them"
+    [ -x "$h/bin/method" ] && { hub_run "$h" method sync < /dev/null > /dev/null 2>&1 || echo "hub: bin/method sync failed"; }
+    return 0; fi
   git -C "$h" merge-base --is-ancestor HEAD "$up" ||
     { echo "hub: not a fast-forward (it has commits $up does not); merge or rebase it yourself; the hub is unchanged"; return 1; }
   git -C "$h" merge -q --ff-only "$up" > /dev/null 2>&1 ||
@@ -3955,6 +3961,46 @@ hub_update() {   # <hub> <check>: git pull --ff-only, then bin/method sync; 1 = 
   else echo "hub: updated ($(git -C "$h" rev-list --count "$old..$new") commit(s))"; UPD_CHANGED="$UPD_CHANGED, the hub"
     for f in $RESTART_FILES; do git -C "$h" diff --name-only "$old" "$new" | grep -qxF -- "$f" && RESTART_NEEDED=1; done; fi
   [ -x "$h/bin/method" ] && { hub_run "$h" method sync < /dev/null > /dev/null 2>&1 || echo "hub: bin/method sync failed"; }
+  return 0
+}
+# hub_bootstrap <hub> <check> (story A37): a hub from before ade-brain's updater (no bin/update) gets one: the newest
+# release tag (BRAIN_BOOTSTRAP_SINCE or later, the first whose bin/update can update such a hub, U2) is fetched into a
+# temporary folder and its bin/update run on the hub at this terminal; it shows what changes and asks, ade never
+# answers. Only at a terminal, never in an agent session (bin/update refuses one too). 1 = the updater failed.
+BRAIN_BOOTSTRAP_SINCE=1.1.1
+hub_bootstrap() {
+  local h="$1" repo="$ADE_HUB_TEMPLATE_URL" v d rc=0 old f here allow=(-c protocol.allow=never -c protocol.https.allow=always)
+  [ -e "$h/bin/update" ] && return 0
+  if [ "$2" = 1 ]; then echo "hub: no bin/update (from before template updates); ade update brings ade-brain's updater"; return 0; fi
+  if agent_context || ! [ -t 0 ]; then
+    echo "hub: no bin/update yet; run ade update in a terminal to bring the template's updater (it asks first)"; return 0; fi
+  file_urls_ok && allow+=(-c protocol.file.allow=always)   # a local or file:// template only in the test suite
+  case "$repo" in -*|"") echo "hub: no bin/update; ADE_HUB_TEMPLATE_URL is not a repository address; unchanged"; return 1 ;; esac
+  # the newest vX.Y.Z tag; anchored, so a tag named x/refs/tags/v9.9.9 is not read as 9.9.9
+  v="$(GIT_TERMINAL_PROMPT=0 git "${allow[@]}" ls-remote --tags --refs -- "$repo" 'refs/tags/v*' 2> /dev/null < /dev/null |
+    sed -n 's#^[0-9a-f]\{40,64\}	refs/tags/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$#\1#p' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
+  [ -n "$v" ] || { echo "hub: no bin/update; could not reach ade-brain's releases ($repo); try ade update again later"; return 0; }
+  ver_ge "$v" "$BRAIN_BOOTSTRAP_SINCE" ||
+    { echo "hub: no bin/update; ade-brain $v cannot update a hub this old (it needs $BRAIN_BOOTSTRAP_SINCE or later); unchanged"; return 0; }
+  upd_traps; d="$(mktemp -d "${TMPDIR:-/tmp}/ade-brain.XXXXXX")" || { upd_untrap; return 1; }; upd_track "$d"
+  # exactly the tag's commit: fetched by its full ref name, so a branch of the same name can never stand in for it
+  if ! { git init -q "$d/brain" && GIT_TERMINAL_PROMPT=0 git "${allow[@]}" -C "$d/brain" -c transfer.fsckObjects=true \
+         fetch -q --depth 1 --no-tags -- "$repo" "refs/tags/v$v" && git -C "$d/brain" -c advice.detachedHead=false checkout -q FETCH_HEAD; } \
+       < /dev/null > /dev/null 2>&1 || ! [ -x "$d/brain/bin/update" ]; then
+    upd_untrap; echo "hub: no bin/update; could not fetch ade-brain $v; unchanged"; return 1; fi
+  here="$(d="$PWD"; while [ -n "$d" ]; do is_hub "$d" && { cd "$d" && pwd -P; break; }; [ "$d" = / ] && break; d="$(dirname "$d")"; done)"
+  [ -n "$here" ] && [ "$here" != "$(cd "$h" && pwd -P)" ] &&
+    echo "hub: note: ADE_HUB names $h, not the hub you are in ($here); for that one: ADE_HUB= ade update"
+  echo "hub: $h has no bin/update; ade-brain $v's updater shows what changes in it and asks first"
+  old="$(git -C "$h" rev-parse HEAD 2> /dev/null)"
+  ( HUB="$h" AGENT_TEMPLATE_REPO="$repo"; export HUB AGENT_TEMPLATE_REPO; cd "$h" && "$d/brain/bin/update" ) || rc=$?
+  upd_untrap
+  [ "$rc" = 130 ] && { echo "hub: stopped; the hub is unchanged"; exit 130; }
+  if [ "$rc" != 0 ]; then echo "hub: the updater stopped (exit $rc); the hub is unchanged"; return 1; fi
+  if [ -e "$h/bin/update" ]; then UPD_CHANGED="$UPD_CHANGED, the hub (ade-brain $v)"
+    for f in $RESTART_FILES; do git -C "$h" diff --name-only "$old" HEAD 2> /dev/null | grep -qxF -- "$f" && RESTART_NEEDED=1; done
+    echo "hub: on ade-brain's updater now: bin/update takes later releases, bin/sync --auto applies them nightly"
+    echo "hub: push it (git push, or bin/sync) so your other machines get it"; fi
   return 0
 }
 ade_plugins() { python3 -c 'import json, sys
@@ -3993,7 +4039,7 @@ cmd_update() {
   UPD_CHANGED=""; RESTART_NEEDED=0
   self_update "$check" || rc=1
   hub="$( (find_hub) 2> /dev/null)" || hub=""
-  [ -n "$hub" ] && { hub_update "$hub" "$check" || rc=1; }
+  [ -n "$hub" ] && { if hub_update "$hub" "$check"; then [ "$HUB_SKIPPED" = 1 ] || hub_bootstrap "$hub" "$check" || rc=1; else rc=1; fi; }
   plugins="$(ade_plugins)"
   if command -v claude > /dev/null 2>&1; then
     for p in $plugins; do

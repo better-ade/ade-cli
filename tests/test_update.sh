@@ -228,6 +228,75 @@ interrupted_by() {   # <signal>: sent to ade's process group (as a Ctrl-C at a t
   assert_eq "$("$A" version)" "ade 0.1.0" "$sig: the old ade stays"
 }
 
-ALL="updates_before_launch once_per_day env_skips failure_never_blocks other_launchers ui_updates self_replaced_by_rename broken_release_kept_out hub_ff_only nothing_killed_and_notified restart_when_idle check_changes_nothing ui_reloads hub_untracked_files previous_kept_and_rollback cut_short_refused never_executable_before_check interrupted_cleans_up"
+# --- story A37: ade update brings a hub with no bin/update onto the template's updater ---
+# brain_fixture [newest tag]: a fake ade-brain at $T/brain, tagged v1.0.0 and the newest (1.1.1), then a later untagged
+# commit; its bin/update logs what it was run with and gives the hub a bin/update (exit $BOOT_RC)
+brain_fixture() {
+  local b="$T/brain" v; mkdir -p "$b/bin"; git init -q "$b"
+  cat > "$b/bin/update" <<'U'
+#!/bin/bash
+d="$(cd "$(dirname "$0")/.." && pwd)"; t=no; [ -t 0 ] && t=yes
+echo "brain update HUB=$HUB repo=${AGENT_TEMPLATE_REPO:-} from=$(cat "$d/VERSION") tty=$t dir=$d args=$*" >> "$FAKE_LOG"
+[ "${BOOT_RC:-0}" = 0 ] || exit "$BOOT_RC"
+printf '#!/bin/bash\n' > "$HUB/bin/update"; chmod +x "$HUB/bin/update"
+git -C "$HUB" add bin/update && git -C "$HUB" -c user.name=t -c user.email=t@t commit -qm "template update" > /dev/null
+U
+  chmod +x "$b/bin/update"
+  for v in 1.0.0 "${1:-1.1.1}"; do echo "$v" > "$b/VERSION"; commit_tag "$b" "release $v" "v$v"; done
+  echo 9.9.9 > "$b/VERSION"; commit_tag "$b" "unreleased"; export ADE_HUB_TEMPLATE_URL="$b"
+}
+boot_fixture() { fresh; self_fixture; fake_tools; hub_fixture; brain_fixture "$@"; export TMPDIR="$T/tmp"; mkdir -p "$TMPDIR"; }
+ade_at_terminal() { (cd "$H" && pty_run "" "$BASH" "$ADE" update "$@") > "$T/out" 2>&1; }
+old_hub_bootstrapped() {   # AC1
+  boot_fixture; ade_at_terminal; rc=$?
+  assert_eq "$rc" 0 "exit: $(cat "$T/out")"
+  assert_contains "$FAKE_LOG" "brain update HUB=$H repo=$T/brain from=1.1.1 tty=yes" "the newest release's updater, on the hub, at the terminal"
+  [ -x "$H/bin/update" ] || fail "the hub has bin/update now"
+  [ -z "$(ls -A "$TMPDIR")" ] || fail "the temporary checkout was left: $(ls -A "$TMPDIR")"
+  assert_contains "$T/out" "ade-brain 1.1.1" "says which release"; assert_contains "$T/out" "$H has no bin/update" "names the hub"
+  assert_contains "$T/out" "git push" "says to push it"
+  : > "$FAKE_LOG"; ade_at_terminal; assert_eq "$?" 0 "the next update, the hub ahead of its upstream: exit $(cat "$T/out")"
+  assert_not_contains "$FAKE_LOG" "brain update" "once it has bin/update, not again"; assert_contains "$T/out" "not pushed yet" "says it is ahead"
+}
+bootstrap_runs_the_tag_only() {   # AC1 (review): a branch named like the tag, a tag hiding refs/tags/ in its name, 1.10 > 1.9
+  boot_fixture; b="$T/brain"
+  echo 1.9.0 > "$b/VERSION"; commit_tag "$b" "release 1.9.0" v1.9.0
+  echo 1.10.0 > "$b/VERSION"; commit_tag "$b" "release 1.10.0" v1.10.0
+  echo 99.0.0 > "$b/VERSION"; commit_tag "$b" "odd" "x/refs/tags/v99.0.0"; git -C "$b" update-ref refs/heads/v99.0.0 HEAD
+  echo 9.9.9 > "$b/VERSION"; commit_tag "$b" "unreleased"; git -C "$b" update-ref refs/heads/v1.10.0 HEAD
+  ade_at_terminal; assert_contains "$FAKE_LOG" "from=1.10.0 tty=yes" "the newest real tag (numeric), not the branch named v1.10.0: $(cat "$FAKE_LOG")"
+  git -C "$H" rm -q bin/update; commit_tag "$H" "no updater"; git -C "$H" push -q 2> /dev/null
+  export ADE_HUB_TEMPLATE_URL="--upload-pack=touch $T/pwned;"; ade_at_terminal
+  [ -e "$T/pwned" ] && fail "an option in the URL ran"; assert_contains "$T/out" "not a repository address" "refused"
+}
+bootstrap_only_at_a_terminal() {   # AC2
+  boot_fixture; (cd "$H" && bash "$ADE" update) > "$T/out" 2>&1 < /dev/null; assert_eq "$?" 0 "no terminal: exit"
+  assert_not_contains "$FAKE_LOG" "brain update" "no terminal: not run"; assert_contains "$T/out" "in a terminal" "no terminal: says how"
+  (cd "$H" && CLAUDECODE=1 pty_run "" "$BASH" "$ADE" update) > "$T/out" 2>&1; assert_eq "$?" 0 "agent: exit"
+  assert_not_contains "$FAKE_LOG" "brain update" "agent session: not run"; assert_contains "$T/out" "in a terminal" "agent: says how"
+  [ -e "$H/bin/update" ] && fail "nothing written"; true
+}
+bootstrap_needs_a_new_release() {   # AC3
+  boot_fixture 1.1.0; ade_at_terminal; assert_eq "$?" 0 "old release: exit"
+  assert_not_contains "$FAKE_LOG" "brain update" "1.1.0 cannot update such a hub"; assert_contains "$T/out" "1.1.1" "says what it needs"
+  export ADE_HUB_TEMPLATE_URL="$T/nowhere"; ade_at_terminal; assert_eq "$?" 0 "unreachable: exit"
+  assert_not_contains "$FAKE_LOG" "brain update" "unreachable: not run"; assert_contains "$T/out" "could not reach" "unreachable: says so"
+}
+bootstrap_skipped() {   # AC4
+  boot_fixture; printf '#!/bin/bash\n' > "$H/bin/update"; chmod +x "$H/bin/update"; commit_tag "$H" updater; git -C "$H" push -q 2> /dev/null
+  ade_at_terminal; assert_not_contains "$FAKE_LOG" "brain update" "a hub with bin/update"
+  git -C "$H" rm -q bin/update; commit_tag "$H" "no updater"; git -C "$H" push -q 2> /dev/null; echo local >> "$H/hub.conf"
+  ade_at_terminal; assert_not_contains "$FAKE_LOG" "brain update" "a refused pull"
+  git -C "$H" checkout -q hub.conf; ade_at_terminal --check; assert_not_contains "$FAKE_LOG" "brain update" "--check runs nothing"
+  assert_contains "$T/out" "no bin/update" "--check says what it would do"
+  rm -rf "$H/.git"; ade_at_terminal; assert_eq "$?" 0 "not a git repository: exit"
+  assert_not_contains "$FAKE_LOG" "brain update" "not a git repository: skipped"
+}
+bootstrap_failure_reported() {   # AC5
+  boot_fixture; BOOT_RC=1 ade_at_terminal; assert_eq "$?" 1 "exit"
+  assert_contains "$FAKE_LOG" "brain update" "it ran"; assert_contains "$T/out" "unchanged" "says the hub is unchanged"
+}
+
+ALL="updates_before_launch once_per_day env_skips failure_never_blocks other_launchers ui_updates self_replaced_by_rename broken_release_kept_out hub_ff_only nothing_killed_and_notified restart_when_idle check_changes_nothing ui_reloads hub_untracked_files previous_kept_and_rollback cut_short_refused never_executable_before_check interrupted_cleans_up old_hub_bootstrapped bootstrap_only_at_a_terminal bootstrap_needs_a_new_release bootstrap_skipped bootstrap_failure_reported bootstrap_runs_the_tag_only"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok
