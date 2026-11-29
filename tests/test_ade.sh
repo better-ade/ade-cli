@@ -35,6 +35,9 @@ no_hub() {   # AC4
   assert_eq "$rc" 2 "no hub exit"
   assert_contains "$T/out" "ADE_HUB" "names ADE_HUB"; assert_contains "$T/out" "inside a hub" "names walking up"
   assert_contains "$T/out" "~/.config/ade/hub" "names the config file"
+  # A29 AC9: it leads with ade setup, and with no known hub still names ade hub new
+  assert_eq "$(head -1 "$T/out")" "ade: no hub found; start with: ade setup" "leads with ade setup"
+  assert_contains "$T/out" "ade hub new <name>" "no known hub: ade hub new"; assert_not_contains "$T/out" "ade hub use" "no hub to use"
 }
 
 init_copies_method() {   # AC5
@@ -227,6 +230,111 @@ no_conflict_markers() {   # a merge left unresolved never ships: no marker line 
   assert_eq "$(conflict_lines "$T/m" | cut -d: -f1 | sort | tr '\n' ' ')" "one.md three.md two.md " "each planted marker is found, and only those"
 }
 
-ALL="no_conflict_markers suite_guard tests_clean_up finds_hub passes_args_to_hub status_and_missing_script no_hub init_copies_method init_never_overwrites agent_list_and_add skills_add_calls_claude open_inside_ade_only install_and_version exports_hub not_executable config_file_hub init_rerun_new_tag project_root fetch_errors init_installs_templates install_templates_guard symlinked_version"
+
+# story A29: clear errors and help for a new user
+unknown_command_one_line() {   # AC1
+  fresh; mkdir -p "$T/nowhere"; cd "$T/nowhere" || exit 1
+  bash "$ADE" staus > "$T/o" 2> "$T/e"; assert_eq "$?" 2 "exit 2"
+  assert_eq "$(cat "$T/o")" "" "nothing on stdout"
+  assert_eq "$(cat "$T/e")" "ade: unknown command: staus (did you mean status?); ade help lists every command" "one line"
+}
+unknown_command_no_guess() {   # AC2
+  fresh; mkdir -p "$T/nowhere"; cd "$T/nowhere" || exit 1
+  bash "$ADE" zzzzzz > "$T/o" 2> "$T/e"; assert_eq "$?" 2 "exit 2"
+  assert_eq "$(cat "$T/e")" "ade: unknown command: zzzzzz; ade help lists every command" "no guess"
+  bash "$ADE" x 2> "$T/e"; assert_eq "$(cat "$T/e")" "ade: unknown command: x; ade help lists every command" "one letter: no guess"
+  bash "$ADE" orch 2> "$T/e"; assert_contains "$T/e" "(did you mean orchestrator?)" "a prefix"
+  bash "$ADE" setpu 2> "$T/e"; assert_contains "$T/e" "(did you mean setup?)" "two letters swapped"
+  bash "$ADE" help staus > "$T/o" 2> "$T/e"; assert_eq "$?" 2 "help <unknown>: exit 2"
+  assert_eq "$(cat "$T/e")" "ade: unknown command: staus (did you mean status?); ade help lists every command" "help <unknown>"
+  bash "$ADE" "$(printf 'bad\033]0;x\007')" 2> "$T/e"; assert_not_contains "$T/e" "$(printf '\033')" "no escape reaches the terminal"
+}
+command_help_flags() {   # AC3
+  fresh; mkdir -p "$T/nowhere"; cd "$T/nowhere" || exit 1
+  for a in "status --help" "status -h" "help status"; do
+    # shellcheck disable=SC2086  # the words split on purpose
+    bash "$ADE" $a > "$T/o" 2> "$T/e"; assert_eq "$?" 0 "$a: exit 0"
+    assert_contains "$T/o" "  status      list sessions (bin/sessions)" "$a: the status entry"
+    assert_not_contains "$T/o" "Hub commands" "$a: not the full list"; assert_eq "$(cat "$T/e")" "" "$a: no error"
+  done
+  bash "$ADE" help setup > "$T/o"; assert_contains "$T/o" "  setup       ade setup [--check" "help setup"
+  assert_not_contains "$T/o" "Hub commands" "help setup: not the full list"
+  [ "$(wc -l < "$T/o")" -lt 6 ] || fail "help setup is short"
+  bash "$ADE" keys --help > "$T/o"; [ "$(grep -c . "$T/o")" -ge 3 ] || fail "an entry keeps its wrapped lines"
+  assert_not_contains "$T/o" "  models" "and stops at the next entry"
+  bash "$ADE" agent -h > "$T/o"; assert_contains "$T/o" "ade agent list" "agent"; assert_not_contains "$T/o" "agent-run" "agent is not agent-run"
+}
+help_before_checks() {   # AC4
+  fresh; mkdir -p "$T/nowhere"; cd "$T/nowhere" || exit 1
+  bash "$ADE" hub new --help > "$T/o" 2>&1; assert_eq "$?" 0 "hub new --help: exit 0"
+  assert_contains "$T/o" "ade hub new <name>" "hub entry"; assert_not_contains "$T/o" "hub names" "no name check"
+  bash "$ADE" init --help > "$T/o" 2>&1; assert_eq "$?" 0 "init --help: exit 0"
+  assert_contains "$T/o" "copy ade-method at its pinned tag" "init entry"; assert_not_contains "$T/o" "git repository" "no git check"
+  bash "$ADE" work -h > "$T/o" 2>&1; assert_eq "$?" 0 "work -h: exit 0"
+  assert_contains "$T/o" "start or resume a work session" "work entry"; assert_not_contains "$T/o" "no hub found" "no hub lookup"
+}
+help_does_not_run_script() {   # AC5
+  fresh; stub_claude; make_hub "$T/hub" hub; export ADE_HUB="$T/hub"
+  bash "$ADE" work --help > "$T/o" 2>&1; assert_eq "$?" 0 "exit 0"
+  assert_contains "$T/o" "start or resume a work session (bin/work)" "ade's entry"; assert_not_contains "$T/o" "hub work" "bin/work did not run"
+  bash "$ADE" status x -h > "$T/o" 2>&1; assert_not_contains "$T/o" "hub sessions" "bin/sessions did not run"
+  bash "$ADE" work x -- -h > "$T/o" 2>&1; assert_contains "$T/o" "arg:-h" "after --, -h goes to the script"
+}
+help_start_here() {   # AC6
+  fresh; bash "$ADE" --help > "$T/o"; assert_eq "$?" 0 "exit 0"
+  first_hub="$(grep -n '^Hub commands' "$T/o" | cut -d: -f1)"; start="$(grep -n '^Start here:' "$T/o" | cut -d: -f1)"
+  [ -n "$start" ] && [ -n "$first_hub" ] && [ "$start" -lt "$first_hub" ] || fail "Start here comes before the hub commands"
+  head -n "$first_hub" "$T/o" > "$T/top"
+  for c in "ade setup " "ade  " "ade work" "ade project add"; do assert_contains "$T/top" "  $c" "Start here names $c"; done
+  # every command the dispatcher knows still has its entry
+  for c in $(sed -n '/^case "\$cmd" in$/,/^esac$/p' "$ADE" | sed -n 's/^  \([a-z][a-z|-]*\)).*/\1/p' | tr '|' ' '); do
+    case "$c" in -*) continue ;; esac; grep -q "^  $c " "$T/o" || fail "the full list keeps $c"
+  done
+}
+no_positional_maxsplit() {   # AC7 (the project add run is in tests/test_project.sh non_repo_fails_alone)
+  fresh; hits="$(grep -nE '(re|_dre)\.(split|sub|subn)\([^()]*, *[0-9]+ *\)' "$ADE")"
+  [ -z "$hits" ] || { echo "$hits"; fail "a positional maxsplit or count"; }
+}
+no_hub_lists_known_hubs() {   # AC8
+  fresh; mkdir -p "$T/nowhere" "$HOME/.config/ade"; make_hub "$HOME/hubs/a" a; make_hub "$T/b b" b
+  printf '%s\n' "$HOME/hubs/a" "$T/gone" "$T/b b" > "$HOME/.config/ade/hubs"
+  (cd "$T/nowhere" && bash "$ADE" work) > "$T/out" 2>&1; assert_eq "$?" 2 "exit 2"
+  assert_eq "$(head -1 "$T/out")" "ade: no hub found; start with: ade setup" "leads with ade setup"
+  assert_contains "$T/out" "    ade hub use ~/hubs/a" "a known hub"; assert_contains "$T/out" "    ade hub use '$T/b b'" "quoted when it needs it"
+  assert_not_contains "$T/out" "$T/gone" "a missing hub is not offered"; assert_contains "$T/out" "ADE_HUB" "still names ADE_HUB"
+  for i in 1 2 3 4 5 6; do make_hub "$T/h$i" "h$i"; echo "$T/h$i" >> "$HOME/.config/ade/hubs"; done
+  (cd "$T/nowhere" && bash "$ADE" work) > "$T/out" 2>&1
+  assert_eq "$(grep -c 'ade hub use' "$T/out")" 5 "at most 5"; assert_contains "$T/out" "ade hub list" "the rest: ade hub list"
+}
+
+help_reaches_hub_script() {   # A29 fix round: a command that hands off to a hub script keeps the script's own help
+  fresh; make_hub "$T/hub" hub
+  for s in dispatch notify method models roles sync context chat agent doctor; do
+    printf '#!/bin/bash\necho "own help of bin/%s: $*"\n' "$s" > "$T/hub/bin/$s"; chmod +x "$T/hub/bin/$s"
+  done
+  for c in dispatch notify method models roles sync context chat agent-run doctor; do
+    s="$c"; [ "$c" = agent-run ] && s=agent
+    for f in --help -h; do
+      ADE_HUB="$T/hub" bash "$ADE" "$c" "$f" > "$T/o" 2>&1; assert_eq "$?" 0 "$c $f in a hub: exit 0"
+      assert_contains "$T/o" "own help of bin/$s: $f" "$c $f: the script's own help"
+    done
+  done
+  ADE_HUB="$T/hub" bash "$ADE" chat send -h > "$T/o" 2>&1; assert_contains "$T/o" "own help of bin/chat: send -h" "chat send -h reaches the script"
+  mkdir -p "$T/nowhere"; cd "$T/nowhere" || exit 1
+  for c in sync doctor agent-run notify; do
+    bash "$ADE" "$c" --help > "$T/o" 2>&1; assert_eq "$?" 0 "$c --help with no hub: exit 0"
+    assert_contains "$T/o" "  $c " "$c --help with no hub: ade's entry"; assert_not_contains "$T/o" "no hub found" "$c: no hub lookup error"
+  done
+}
+help_not_an_option_value() {   # A29 fix round: -h or --help that is an option's value is not help
+  fresh; stub_claude; make_hub "$T/hub" hub; export ADE_HUB="$T/hub"
+  bash "$ADE" work x --prompt -h > "$T/o" 2>&1; assert_contains "$T/o" "hub work" "--prompt -h: bin/work runs"
+  assert_contains "$T/o" "arg:-h" "-h is the prompt"; assert_not_contains "$T/o" "start or resume a work session" "not help"
+  bash "$ADE" work x --prompt --help > "$T/o" 2>&1; assert_contains "$T/o" "arg:--help" "--prompt --help: the prompt"
+  bash "$ADE" work x --prompt hi -h > "$T/o" 2>&1; assert_contains "$T/o" "start or resume a work session" "a later -h is still help"
+  assert_not_contains "$T/o" "hub work" "and bin/work does not run"
+}
+
+ALL="no_conflict_markers suite_guard tests_clean_up finds_hub passes_args_to_hub status_and_missing_script no_hub init_copies_method init_never_overwrites agent_list_and_add skills_add_calls_claude open_inside_ade_only install_and_version exports_hub not_executable config_file_hub init_rerun_new_tag project_root fetch_errors init_installs_templates install_templates_guard symlinked_version unknown_command_one_line unknown_command_no_guess command_help_flags help_before_checks help_does_not_run_script help_start_here no_positional_maxsplit no_hub_lists_known_hubs help_reaches_hub_script help_not_an_option_value"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok

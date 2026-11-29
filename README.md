@@ -80,7 +80,8 @@ downloads `bun` itself, and asks for your git name and email when git has none y
 ## Quick start
 
 ```bash
-ade help                         # every command, one line each
+ade help                         # Start here, then every command, one line each
+ade help work                    # one command's entry (or ade work --help)
 ade version                      # ade 0.2.16
 
 # In a project (any git repo); no hub needed
@@ -412,7 +413,7 @@ Nothing is Done because an agent says so. The verification command, agreed in th
 | `ade agent add <name> [--here]` | Copy a specialist to `.ade/agents/<name>.md` | **built** (A1) |
 | `ade skills add <plugin>` | Add the ade-skills marketplace once, install the plugin at project scope | **built** (A1) |
 | `ade open …` | Open in the ADE app (inside the app only) | **built** (A1) |
-| `ade version` · `ade help` | The version; every command, one line each | **built** (A1) |
+| `ade version` · `ade help [<command>]` · `ade <command> --help` | The version; a "Start here" block, then every command, one line each; with a command (or `--help`/`-h` after it), that command's own entry, before any other check. An unknown command is one line, with "did you mean" for a close match, exit 2 | **built** (A1, A29) |
 | `ade orchestrator new\|start\|stop\|list\|logs\|remove` | Named orchestrators, one per hub, with their channels (run by the hub's `bin/chat`) | **built** (A2) |
 | `curl … \| bash` | One-line install of the tagged release | **built** (A3) |
 | `ade hub new <name> [--private\|--public] [--dir <d>] [--no-github] [--persona P --client C --owner O]` | Create a hub from the ade-brain template, run its `bin/init`, make it the default (`--no-github`: a local hub, no GitHub repo). One `next:` line, `ade`'s own (bin/init's hand-run line is not shown). After the first save, one line says `hub.conf` is not in it (the hub's `bin/sync` leaves it out on purpose) and how to commit it by hand; `ade` never commits it | **built** (A3, F1) |
