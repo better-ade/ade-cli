@@ -97,7 +97,7 @@ reset_keeps_hubs() {   # AC3
   fresh; clean_fixture; stop_live; touch "$H/.running"; bash "$ADE" orchestrator new one --hub "$H" > /dev/null 2>&1 || fail "new"
   export AGENT_LAUNCHAGENTS="$T/LaunchAgents"; mkdir -p "$AGENT_LAUNCHAGENTS" "$HOME/.config/systemd/user" "$HOME/.claude"
   for j in chat monitor briefing; do : > "$AGENT_LAUNCHAGENTS/ai.agent-hub.acme.$j.plist"; : > "$HOME/.config/systemd/user/ai.agent-hub.acme.$j.service"; done
-  mkdir -p "$H/.claude"; echo '{"model": "opus", "enabledPlugins": {"ade@ade-skills": true, "git@ade-skills": true}}' > "$H/.claude/settings.json"
+  mkdir -p "$H/.claude"; echo '{"model": "opus", "enabledPlugins": {"ade@ade-skills": true, "browser@ade-skills": true, "git@ade-skills": true}}' > "$H/.claude/settings.json"
   echo keep > "$HOME/.claude/settings.json"
   before="$(cd "$H" && find . -path ./.git -prune -o -type f -print | grep -v -e '^./.claude/settings.json$' -e '^./.running$' -e '^./journal.log$' | sort; cd "$P" && find . -type f | grep -v '/\.git/' | sort)"
   pty_run 'n\n' bash "$ADE" reset > "$T/out" 2>&1; [ -d "$HOME/.config/ade" ] || fail "no means nothing"
@@ -109,7 +109,7 @@ reset_keeps_hubs() {   # AC3
   [ -e "$AGENT_LAUNCHAGENTS/ai.agent-hub.acme.briefing.plist" ] || fail "other jobs kept"
   if [ "$(uname)" = Darwin ]; then grep -q "launchctl bootout" "$FAKE_LOG" || fail "launchctl bootout"
   else grep -q "systemctl --user disable --now ai.agent-hub.acme.chat.service" "$FAKE_LOG" || fail "systemctl disable"; fi
-  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["enabledPlugins"]=={"git@ade-skills": True} and d["model"]=="opus"' "$H/.claude/settings.json" || fail "only the ade plugin entry removed"
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["enabledPlugins"]=={"git@ade-skills": True} and d["model"]=="opus"' "$H/.claude/settings.json" || fail "only the ade and browser plugin entries removed"
   after="$(cd "$H" && find . -path ./.git -prune -o -type f -print | grep -v -e '^./.claude/settings.json$' -e '^./.running$' -e '^./journal.log$' | sort; cd "$P" && find . -type f | grep -v '/\.git/' | sort)"
   assert_eq "$after" "$before" "hub and project files untouched"
   assert_eq "$(cat "$HOME/.claude/settings.json")" keep "Claude Code untouched"; assert_not_contains "$FAKE_LOG" "keys forget" "keys kept"
