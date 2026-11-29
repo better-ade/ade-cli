@@ -10,6 +10,9 @@ export PATH="$W/prefix/bin:$PATH"; fake_claude
 step "the ade-brain template at the pin"
 git clone -q https://github.com/better-ade/ade-brain "$W/template" || fail "clone template"
 git -C "$W/template" checkout -q -B main "$BRAIN_PIN" || fail "checkout $BRAIN_PIN"
+# tags past the pin (a release cut after it) point at commits the pinned hub has no remote for; bin/adopt --clone
+# would rightly refuse to drop them, so the fixture keeps only the pinned history
+git -C "$W/template" tag -l | while IFS= read -r t; do git -C "$W/template" tag -d "$t" >/dev/null; done
 [ -x "$W/template/bin/adopt" ] || fail "the pinned template has no bin/adopt"
 export ADE_HUB_TEMPLATE_URL="$W/template"
 
