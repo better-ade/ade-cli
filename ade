@@ -55,8 +55,9 @@ Hubs:
               code too); --print-link: the running page's address, else nothing and exit 1; --stop: stops the running
               one (Ctrl-C does too)
   setup       ade setup [--check | --test [provider|telegram] | --top | --telegram | --tools | --diagrams]: the guide, one step at a time (resumes where you are)
-  claude      ade claude [<folder>] [-- claude args]: the orchestrator at the hub root, as tab 0 of ade ui when tmux is
-              there (ADE_UI=off: in this terminal); with a folder, ade work <folder>
+  claude      ade claude [<hub>] [<folder>] [-- claude args]: the orchestrator at the hub root, as tab 0 of ade ui when tmux
+              is there (ADE_UI=off: in this terminal); with a folder, ade work <folder>; a hub path (. in a hub) picks
+              that hub over ADE_HUB
   hub         ade hub new <name> [--private|--public] [--dir <folder>] [--persona P --client C --owner O]
               | ade hub import <url|path> [--share|--handover|--clone] [--owner <name>] [--from <login|none>] [--name <new>] [--dir <folder>]
               | ade hub list | ade hub use <path>
@@ -108,11 +109,16 @@ matches() { [[ $1 =~ $2 ]]; }
 
 is_hub() { [ -f "$1/bin/lib.sh" ] && [ -f "$1/hub.conf" ]; }
 
+# pwd_hub: the nearest hub at or above the current folder, else failure (ADE_HUB and ~/.config/ade/hub not read)
+pwd_hub() {
+  local d="$PWD"
+  while [ -n "$d" ]; do is_hub "$d" && { echo "$d"; return 0; }; [ "$d" = / ] && break; d="$(dirname "$d")"; done
+  return 1
+}
 find_hub() {
   if [ -n "${ADE_HUB:-}" ]; then is_hub "$ADE_HUB" || die 2 "ADE_HUB=$ADE_HUB is not a hub (no bin/lib.sh and hub.conf)"
     echo "$ADE_HUB"; return; fi
-  local d="$PWD"
-  while [ -n "$d" ]; do is_hub "$d" && { echo "$d"; return; }; [ "$d" = / ] && break; d="$(dirname "$d")"; done
+  pwd_hub && return
   local cfg="$HOME/.config/ade/hub" h=""
   if [ -f "$cfg" ]; then
     IFS= read -r h < "$cfg"; h="$(printf '%s' "$h" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
@@ -873,6 +879,12 @@ skips_permissions() {
 cmd_claude() {
   local a hub model name cl cfg
   skips_permissions "$@" && die 2 "ade claude never skips permissions (refused: $SKIP_ARG)"
+  # ade claude <hub path> (. included): that hub, whatever ADE_HUB says; a folder after it is ade work there (story A35)
+  if [ $# -gt 0 ] && [ "$1" != -- ] && is_hub "$1"; then
+    ADE_HUB="$(cd "$1" && pwd)" || die 2 "cannot enter $1"; export ADE_HUB; shift
+  elif [ -n "${ADE_HUB:-}" ] && a="$(pwd_hub)" && hub="$(find_hub)" && [ "$a" != "$hub" ]; then
+    echo "ade: opening $(tilde "$hub") (ADE_HUB); this folder is in the hub $(tilde "$a"): ade claude . opens that one" >&2
+  fi
   if [ $# -gt 0 ] && [ "$1" != -- ]; then cmd_work "$@"; fi
   # with no arguments, at a terminal: the main agent runs as tab 0 of the hub's ade ui session and the person is
   # attached to it, so every later ade work is a tab beside it. Not inside that session (tab 0 runs this very
