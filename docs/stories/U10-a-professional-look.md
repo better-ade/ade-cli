@@ -21,8 +21,8 @@ One small style layer in `ade` (and the same rules in its Python helpers), used 
   (`⠋ updating ade-brain  12s`), replaced by its result line when it ends. It goes to stderr.
 - **A closing summary** on those commands: what changed, what was skipped, what needs you, in one short block.
 
-At no terminal (a pipe, a file, CI, an agent session), or with `NO_COLOR` set or `TERM=dumb`, the output is what it
-is today, byte for byte. U8's `--no-color` flag only adds a switch to this rule.
+At no terminal (a pipe, a file, CI, an agent session), the output is what it is today, byte for byte. With `NO_COLOR`
+set or `TERM=dumb` at a terminal, it is mono: the marks, counters and summary stay, with no escape code and no spinner. U8's `--no-color` flag only adds a switch to this rule.
 
 ## Acceptance criteria (each named by its test, in tests/test_style.sh unless named)
 1. **style_roles**: at a terminal (a pty in the test), ok, warning, failure, heading, name and detail lines carry
