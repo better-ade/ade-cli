@@ -316,8 +316,8 @@ term_up_to_date() {   # AC2
   term_fixture 0.29.0; term_at_terminal || { cat "$T/out"; fail "update exit"; }
   assert_contains "$T/out" "Better Terminal: up to date (0.29.0)" "never older"; [ ! -s "$TERM_LOG" ] || fail "no downgrade"
 }
-term_not_installed_skipped() {   # AC3: the summary (not plain: at a terminal, mono)
-  term_fixture; ( unset ADE_STYLE; NO_COLOR=1 term_at_terminal ) || { cat "$T/out"; fail "update exit"; }
+term_not_installed_skipped() {   # AC3: the summary (not plain: at a terminal, mono; CI unset, as CI is plain by design)
+  term_fixture; ( unset ADE_STYLE CI; NO_COLOR=1 term_at_terminal ) || { cat "$T/out"; fail "update exit"; }
   [ ! -s "$TERM_LOG" ] && [ ! -e "$ADE_PREFIX/Better Terminal.app" ] || fail "nothing installed"
   grep "skipped" "$T/out" | grep -q "Better Terminal (not installed" || { cat "$T/out"; fail "the summary lists it as skipped"; }
   bash "$ADE" update --check > "$T/out" 2>&1; assert_contains "$T/out" "Better Terminal: not installed; skipped" "--check says so too"
