@@ -88,7 +88,8 @@ st_summary() {
 # the spinner and the step renderer (argv: tag mode label color utf spin [fifo status n total]); SIGINT comes in
 # ignored (and SIGTERM, for a step); SIGTERM stops a spinner (before its handler: it ends unseen, nothing drawn yet);
 # ade gone (its parent changed) or SIGHUP stops either
-ST_PY='import os, re, select, signal, sys, time
+IFS= read -r -d '' ST_PY <<'PY' || :   # a heredoc: the tracer skips its body
+import os, re, select, signal, sys, time
 _, mode, label, color, utf, spin = sys.argv[1:7]
 color, spin = color == "1", spin == "1"
 frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" if utf == "1" else "|/-\\"
@@ -153,7 +154,8 @@ cc = {"ok": "32", "warn": "33", "fail": "31"}
 w(out, "  %s %s %s  %s\n" % (p(cc[v], mk[v]), p("2", tag), p("36", "%-14s" % label), p("2", tm)))
 for t in text:
     if t: w(out, "      %s\n" % p("2", t))
-open(status, "w").write(v)'
+open(status, "w").write(v)
+PY
 
 usage() {
   cat <<'HELP'
