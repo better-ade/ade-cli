@@ -1120,6 +1120,9 @@ ask_tokens() {
 # numbered (ASK_INLINE=1: a yes/no question, no list); ASK_MULTI=1: several, separated by spaces or commas, into
 # CHOICE as one line (Enter: none, unless a default). Anything else is asked again with one line saying what is accepted.
 ask_choice() {
+  if ask_live; then   # story U11: at a terminal, a menu (or y or n on one key); 3 = it does not fit, asked as today
+    local live; if [ "${ASK_INLINE:-0}" = 1 ]; then ask_yn_key "$1" "$2"; else ask_menu "$@"; fi; live=$?; [ "$live" = 3 ] || return "$live"
+  fi
   local q="$1" def="$2" c names=() w=0 i=0 why tok hit got EMPTIES=0; shift 2
   for c in "$@"; do names+=("${c%%|*}"); [ "${#names[$i]}" -le "$w" ] || w="${#names[$i]}"; i=$((i + 1)); done
   if [ "${ASK_INLINE:-0}" != 1 ]; then i=0
@@ -1143,6 +1146,149 @@ ask_choice() {
 ask_yn() {   # <question> <y|n>: a yes/no question, the default in capitals; 0 = yes
   local ASK_INLINE=1 d=no hint="[y/N]"; [ "$2" = y ] && { d=yes; hint="[Y/n]"; }
   ask_choice "$1 $hint" "$d" yes no && [ "$CHOICE" = yes ]
+}
+# Keys at a terminal (story U11; contract: .ade/context/prompts.md). ask_live: STYLE=color (U10), the question's input
+# and output a terminal, and not a guarded question (ASK_GUARD=1: what cannot be undone is typed in full, as today).
+# Then ask_choice is a menu (ask_menu) and a yes/no takes one key (ask_yn_key); anything else is today's prompt.
+# The terminal: its stty -g saved, echo and line mode off while a key is read, and restored on every way out (an
+# answer, Esc, q, Ctrl-D, Ctrl-C, a signal, exit), the cursor shown again. O_NONBLOCK is never set.
+ASK_E=$'\033'; ASK_NL=$'\n'; ASK_STTY=""
+ask_live() {
+  [ "$STYLE" = color ] && [ "${ASK_GUARD:-0}" != 1 ] || return 1
+  if [ "${ASK_TTY:-0}" = 1 ]; then { [ -t 0 ] && : < /dev/tty; } 2> /dev/null; else [ -t 0 ] && [ -t 1 ]; fi
+}
+ask_out() { if [ "${ASK_TTY:-0}" = 1 ]; then printf '%s' "$1" > /dev/tty; else printf '%s' "$1"; fi; }
+ask_stty() { if [ "${ASK_TTY:-0}" = 1 ]; then stty "$@" < /dev/tty; else stty "$@"; fi; }
+ask_dd() {   # <bytes>: up to that many bytes of input, as they come (dd: no tty settings of its own, unlike read -n)
+  if [ "${ASK_TTY:-0}" = 1 ]; then dd bs="$1" count=1 2> /dev/null < /dev/tty; else dd bs="$1" count=1 2> /dev/null; fi
+}
+ask_key() {   # one key into KEY: up, down, enter, space, bs, esc, int (Ctrl-C), eof, none (another sequence) or the character
+  local c
+  c="$(ask_dd 1; echo .)"; c="${c%.}"
+  case "$c" in
+    "$ASK_E") ask_stty min 0 time 1 2> /dev/null; c="$(ask_dd 16; echo .)"; c="${c%.}"; ask_stty min 1 time 0 2> /dev/null
+      case "$c" in "") KEY=esc ;; "[A"|OA) KEY=up ;; "[B"|OB) KEY=down ;; *) KEY=none ;; esac ;;
+    $'\n'|$'\r') KEY=enter ;;
+    " ") KEY=space ;;
+    $'\177'|$'\010') KEY=bs ;;
+    $'\003') KEY=int ;;
+    $'\004'|"") KEY=eof ;;
+    *) KEY="$c" ;;
+  esac
+}
+ask_int() {   # Ctrl-C at a prompt: the terminal back, a caller's own Ctrl-C trap, else stopped (130), as today
+  ask_raw_off; ask_out "$ASK_NL"; eval "$ASK_C_INT"
+  die 130 "stopped; to come back, run ${ASK_AGAIN:-the same command again}"
+}
+ask_raw_on() {   # the input terminal a key at a time with no echo; 1 when it cannot be (then today's prompt)
+  local s; s="$(ask_stty -g 2> /dev/null)" && [ -n "$s" ] || return 1
+  ASK_T_EXIT="$(trap -p EXIT)"; ASK_T_INT="$(trap -p INT)"; ASK_T_TERM="$(trap -p TERM)"; ASK_T_HUP="$(trap -p HUP)"
+  ASK_C_EXIT="$(ask_trap_cmd "$ASK_T_EXIT")"; ASK_C_INT="$(ask_trap_cmd "$ASK_T_INT")"
+  ASK_C_TERM="$(ask_trap_cmd "$ASK_T_TERM")"; ASK_C_HUP="$(ask_trap_cmd "$ASK_T_HUP")"
+  ASK_STTY="$s"
+  trap 'ask_raw_off; eval "$ASK_C_EXIT"' EXIT
+  trap ask_int INT
+  trap 'ask_raw_off; eval "$ASK_C_TERM"; exit 143' TERM
+  trap 'ask_raw_off; eval "$ASK_C_HUP"; exit 129' HUP
+  ask_stty -echo -icanon -isig min 1 time 0 2> /dev/null || { ask_raw_off; return 1; }
+}
+ask_trap_cmd() { [ -n "$1" ] || return 0; eval "set -- $1"; printf '%s' "$3"; }   # the command of a trap -p line
+ask_raw_off() {   # the terminal as it was, the cursor shown, the traps as they were
+  [ -n "${ASK_STTY:-}" ] || return 0
+  ask_stty "$ASK_STTY" 2> /dev/null; ASK_STTY=""; ask_out "${ASK_E}[?25h"
+  trap - EXIT INT TERM HUP
+  [ -z "$ASK_T_EXIT" ] || eval "$ASK_T_EXIT"; [ -z "$ASK_T_INT" ] || eval "$ASK_T_INT"
+  [ -z "$ASK_T_TERM" ] || eval "$ASK_T_TERM"; [ -z "$ASK_T_HUP" ] || eval "$ASK_T_HUP"
+  return 0
+}
+ask_yn_key() {   # <question> <default yes|no>: y or n on one key, Enter the default; Esc, q or Ctrl-D: no answer
+  ask_raw_on || return 3
+  ask_out "$1 "
+  while :; do ask_key
+    case "$KEY" in
+      y|Y) CHOICE=yes; break ;; n|N) CHOICE=no; break ;;
+      enter) [ -z "$2" ] || { CHOICE="$2"; break; } ;;
+      esc|eof|q|Q) ask_out $'\n'; ask_raw_off; ask_stop; return 1 ;;
+      int) ask_int ;;
+    esac
+  done
+  ask_out "$CHOICE"$'\n'; ask_raw_off; return 0
+}
+# ask_menu <prompt> <default> <name[|description]>...: ask_choice at a terminal. Today's numbered rows, the current one
+# highlighted (the default first), moved with up/down or j/k (when no name starts with that letter); Enter takes it.
+# A number or a name typed in is taken as today (its start highlights it). ASK_MULTI=1: Space marks, Enter takes the
+# marked names in list order (or what was typed, as today). Esc, q or Ctrl-D: no answer (as the end of input);
+# Ctrl-C: stopped (130). 3: the list does not fit the terminal.
+ask_menu() {
+  local q="$1" def="$2" c names=() rows=() on=() i=0 w=0 n cur=0 buf="" msg="" hint ptr size lines cols multi="${ASK_MULTI:-0}"
+  local nj=1 nk=1 nq=1 hit tok got why done=0 s
+  shift 2; n=$#; [ "$n" -gt 0 ] || return 3
+  for c in "$@"; do names+=("${c%%|*}"); on+=(0); [ "${#names[$i]}" -le "$w" ] || w="${#names[$i]}"; i=$((i + 1)); done
+  i=0; for c in "$@"; do i=$((i + 1)); case "$c" in *"|"*) rows+=("$(printf '%d) %-*s  %s' "$i" "$w" "${c%%|*}" "${c#*|}")") ;; *) rows+=("$i) $c") ;; esac; done
+  if [ -n "$def" ]; then q="$q [$def]:"; elif [ "$multi" = 1 ]; then q="$q:"; else q="$q (1-$n):"; fi
+  size="$(ask_stty size 2> /dev/null)"; lines="${size% *}"; cols="${size#* }"
+  matches "$lines $cols" '^[0-9]+ [0-9]+$' && [ $((n + 3)) -le "$lines" ] && [ $((${#q} + 12)) -lt "$cols" ] || return 3
+  for c in "${names[@]}"; do case "$(ask_norm "$c")" in j*) nj=0 ;; k*) nk=0 ;; q*) nq=0 ;; esac; done
+  if [ "$multi" = 1 ]; then
+    for tok in $(printf '%s' "$def" | tr ',' ' '); do i=0; for c in "${names[@]}"; do [ "$c" = "$tok" ] && on[$i]=1; i=$((i + 1)); done; done
+  else i=0; for c in "${names[@]}"; do [ "$c" = "$def" ] && cur=$i; i=$((i + 1)); done; fi
+  if [ "$STYLE_UTF" = 1 ]; then ptr="›"; hint="↑/↓"; else ptr=">"; hint="up/down"; fi
+  [ "$nj$nk" = 11 ] && hint="$hint or j/k"
+  if [ "$multi" = 1 ]; then hint="$hint to move, Space to mark, Enter to take the marked; or type numbers or names"
+  else hint="$hint to move, Enter to pick; or type a number or a name"; fi
+  ask_raw_on || return 3
+  ask_out "${ASK_E}[?25l"; ask_menu_draw 0
+  while :; do
+    ask_key
+    case "$KEY" in
+      up) buf=""; msg=""; cur=$(((cur + n - 1) % n)) ;;
+      down) buf=""; msg=""; cur=$(((cur + 1) % n)) ;;
+      enter) msg=""
+        if [ -z "$buf" ]; then
+          if [ "$multi" = 1 ]; then got=""; i=0; while [ "$i" -lt "$n" ]; do [ "${on[$i]}" = 1 ] && got="${got:+$got }${names[$i]}"; i=$((i + 1)); done; CHOICE="$got"
+          else CHOICE="${names[$cur]}"; fi; done=1
+        else why="$(ask_bad "$buf")"
+          if [ -n "$why" ]; then msg="$why; type it again"
+          elif [ "$multi" = 1 ]; then got=""
+            for tok in $(ask_tokens "$buf" "$n"); do hit="$(ask_match "$tok" "${names[@]}")"; [ -n "$hit" ] || { got=-; break; }; got="${got:+$got }$hit"; done
+            [ "$got" != - ] && { CHOICE="$got"; done=1; }
+          else hit="$(ask_match "$buf" "${names[@]}")"; [ -n "$hit" ] && { CHOICE="$hit"; done=1; }; fi
+          [ "$done" = 1 ] || [ -n "$msg" ] || msg="accepted: a number from 1 to $n, a name from the list (any case) or its start"
+          buf=""
+        fi ;;
+      space) if [ "$multi" = 1 ] && [ -z "$buf" ]; then if [ "${on[$cur]}" = 1 ]; then on[$cur]=0; else on[$cur]=1; fi
+        elif [ -n "$buf" ]; then buf="$buf "; fi ;;
+      bs) buf="${buf%?}" ;;
+      esc|eof) done=2 ;;
+      int) ask_out $'\r'"${ASK_E}[$((n + 1))A${ASK_E}[J$q"; ask_int ;;
+      none) ;;
+      *) if [ -z "$buf" ] && { { [ "$KEY" = j ] && [ "$nj" = 1 ]; } || { [ "$KEY" = k ] && [ "$nk" = 1 ]; } || { [ "$KEY" = q ] && [ "$nq" = 1 ]; }; }; then
+          case "$KEY" in j) msg=""; cur=$(((cur + 1) % n)) ;; k) msg=""; cur=$(((cur + n - 1) % n)) ;; q) done=2 ;; esac
+        else case "$KEY" in [[:print:]]) [ $((${#q} + ${#buf} + 3)) -ge "$cols" ] || [ "${#buf}" -ge "$ASK_MAX" ] || buf="$buf$KEY" ;; esac; fi ;;
+    esac
+    if [ "$done" = 0 ] && [ "$multi" != 1 ] && [ -n "$buf" ]; then   # a typed start highlights its one name
+      hit="$(ask_match "$buf" "${names[@]}")"; i=0; for c in "${names[@]}"; do [ -n "$hit" ] && [ "$c" = "$hit" ] && cur=$i; i=$((i + 1)); done
+    fi
+    [ "$done" = 0 ] || break
+    ask_menu_draw 1
+  done
+  s=""; [ "$done" = 1 ] && s=" $CHOICE"
+  ask_out $'\r'"${ASK_E}[$((n + 1))A${ASK_E}[J$q$s"$'\n'; ask_raw_off
+  [ "$done" = 1 ] && return 0
+  ask_stop; return 1
+}
+ask_menu_draw() {   # <1: over the last one>: the rows, the hint (or why the answer was not taken), the prompt and what is typed
+  local i=0 r o="" m
+  [ "$1" = 1 ] && o=$'\r'"${ASK_E}[$((n + 1))A"
+  while [ "$i" -lt "$n" ]; do
+    r="${rows[$i]}"
+    if [ "$multi" = 1 ]; then if [ "${on[$i]}" = 1 ]; then m="[x]"; else m="[ ]"; fi; r="${r%%) *}) $m ${r#*) }"; fi
+    if [ "$i" = "$cur" ]; then r="$ptr $r"; o="$o${ASK_E}[K${ASK_E}[1;36m${r:0:$((cols - 1))}${ASK_E}[0m"$'\n'
+    else r="  $r"; o="$o${ASK_E}[K${r:0:$((cols - 1))}"$'\n'; fi
+    i=$((i + 1))
+  done
+  m="${msg:-$hint}"; o="$o${ASK_E}[K${ASK_E}[2m  ${m:0:$((cols - 3))}${ASK_E}[0m"$'\n'"${ASK_E}[K$q $buf"
+  ask_out "$o"
 }
 ask() { ask_text "$1"; }   # ask <prompt>: one answer into ANSWER; end of input stops setup
 ask_secret() {   # ask_secret <prompt>: a hidden answer into SECRET (not echoed, not exported)
@@ -2611,6 +2757,9 @@ tty_ready() {
 }
 tty_ask() { local ASK_TTY=1 ASK_EOF=no ASK_EMPTY_OK=1; ask_text "$1" || ANSWER=""; }   # a name typed back; Enter or no answer is ""
 tty_confirm() { local ASK_TTY=1 ASK_EOF=no; ask_yn "$1" n; }
+# tty_guard <question>: a yes/no that guards what cannot be undone (reset, uninstall): typed in full and Enter, as
+# today, never one key or a menu (story U11, ASK_GUARD)
+tty_guard() { local ASK_GUARD=1; tty_confirm "$1"; }
 # known_hubs [extra]: every hub ade knows here, once each (physical paths): the current one, the default, the hub
 # list, the orchestrators' hubs and the extra one
 known_hubs() {
@@ -2915,7 +3064,7 @@ EOF
   echo "ade $mode will:"; printf '%s' "$plan"
   echo "It keeps your hubs${hubp:+ (but this one, moved to the Trash)}, projects, keys${krecs:+ you do not forget} and Claude Code."
   tty_ready "$mode"
-  tty_confirm "Go ahead?" || { echo "nothing changed"; return 1; }
+  tty_guard "Go ahead?" || { echo "nothing changed"; return 1; }
   if [ -n "$hubp" ]; then
     tty_ask "Type the hub name ($label) to move $hubp to the Trash:"
     [ "$ANSWER" = "$label" ] || die 1 "the name did not match; nothing changed"
@@ -2942,7 +3091,7 @@ EOF
   [ -n "$sets" ] && did="${did}ade plugin entry removed, "
   i=0
   while IFS="$TAB" read -r h n <&3; do [ -n "$h" ] || continue
-    if tty_confirm "Forget the $n key in $h?"; then
+    if tty_guard "Forget the $n key in $h?"; then
       if hub_run "$h" keys forget "$n" < /dev/null; then echo "forgot the $n key"; i=$((i + 1)); else echo "bin/keys could not forget the $n key; it is kept"; fi
     else echo "kept the $n key"; fi
   done 3<<EOF
