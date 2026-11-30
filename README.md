@@ -449,7 +449,7 @@ or tool. A hub command exits with whatever the hub's script returns.
 | `ADE_CODE_DIR` | `~/Project` when it is there, else `~/code` | Where `ade project add` clones a URL (never inside the hub) |
 | `ADE_METHOD_REF` | `v2.2.0` | The ade-method tag `ade init` copies |
 | `ADE_REGISTRY_REF` | `v1.1.0` | The ade-agent-registry tag `ade agent` reads |
-| `ADE_SKILLS_REF` | `v0.10.0` | The ade-skills tag `ade skills list`, `search`, `add` and `ade connect` read (v0.10.0 adds google-drive) |
+| `ADE_SKILLS_REF` | `v0.11.0` | The ade-skills tag `ade skills list`, `search`, `add` and `ade connect` read (v0.11.0 adds the `shot` skill to the `ade` plugin) |
 | `ADE_METHOD_REPO` | `https://github.com/better-ade/ade-method` | Where ade-method comes from (tests use a local fixture) |
 | `ADE_REGISTRY_REPO` | `https://github.com/better-ade/ade-agent-registry` | Where the registry comes from |
 | `ADE_HOOK_BIN` | set by the ADE app | What `ade open` hands off to |
