@@ -7,6 +7,11 @@
   app is never quit: the summary says to restart it. `--check` names the version; an agent session is told to run it
   at a terminal; not installed, it is listed as skipped. The daily release check names a new Better Terminal once.
   ade-terminal publishes no `release.json`, so its version is read from the release's SHA256SUMS.
+- `ade install [--check]` (A47): everything ADE needs on this computer. It first lists the required tools, Claude
+  Code, Better Terminal and ade, each with its version and the newest, and changes nothing; then asks once
+  ("Install these now? [y/N]") and installs each part with its existing installer. A part that fails is reported
+  and the rest go on; the summary says installed, already current, failed or skipped for each. It never installs a
+  skill or plugin, and ends by naming `ade setup`. Refused in an agent session or without a terminal.
 
 ## 0.2.18
 - `ade claude <hub>` opens the hub you name (A35): `ade claude .` from a shell inside `ade ui` opened the first hub,

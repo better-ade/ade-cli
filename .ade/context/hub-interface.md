@@ -202,6 +202,8 @@ script's exit code unchanged. A hub is a folder with `bin/lib.sh` and `hub.conf`
   exists. Only at a terminal, never in an agent session. A running app is never quit.
 - macOS: ade keeps the previous app as `Better Terminal.old.app` beside it, and puts it back when install.sh fails or
   the new app does not say the version asked for.
+- `ade install` (A47) uses the same finding and installing; it runs each part's installer after its one yes
+  (`pkgs_install`'s and `bun_install`'s own questions are skipped then), and never installs a skill or plugin.
 - **Residual risk (stated):** install.sh and SHA256SUMS come from the same repo and release, so the check proves
   integrity, not authenticity (as A12's).
 

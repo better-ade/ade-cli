@@ -3,7 +3,7 @@
 # project commands copy ade-method and registry files at their pinned tags. Bash 3.2 and Linux bash.
 set -u
 # names ade uses for typed answers and secrets: never inherited, so an exported one cannot carry a key to a child
-unset SECRET ANSWER HUB_ANSWER CHOICE
+unset SECRET ANSWER HUB_ANSWER CHOICE INSTALL_YES   # INSTALL_YES: set only by ade install, after its one yes (A47)
 ADE_VERSION=""   # install.sh stamps this; a repo checkout reads VERSION beside the script
 ADE_METHOD_REPO="${ADE_METHOD_REPO:-https://github.com/better-ade/ade-method}"
 ADE_METHOD_REF="${ADE_METHOD_REF:-v2.2.0}"
@@ -233,7 +233,8 @@ Housekeeping (each lists what it would do first; nothing of yours is deleted):
   clean       ade clean [--yes]: stale locks, old markers, cursors and temp folders, dead ade tmux sessions, clean merged worktrees
   reset       ade reset [--keys] [--hub <path>]: undo ade setup here; --keys forgets its keys; --hub moves that hub to the Trash
   uninstall   ade uninstall [--keys] [--hub <path>]: ade reset, then remove the installed ade
-  update      ade update [--check | --rollback | --auto on|off]: ade, the hub, its plugins and Claude Code, with nothing stopped; --rollback: the previous ade; --auto: self-install on or off
+  install     ade install [--check]: everything ADE needs here (the tools, Claude Code, Better Terminal, ade), after one yes; never a skill
+  update      ade update [--check | --rollback | --auto on|off]: ade, the hub, its plugins, Claude Code and Better Terminal, with nothing stopped; --rollback: the previous ade; --auto: self-install on or off
   restore     ade restore [--check] [--label <name>]: bring back every connection .ade/connections.json names
 
 Project commands (no hub needed):
@@ -2031,19 +2032,29 @@ guide_about() {   # <step>: what it is and what it changes, before it runs
       echo "One hub, one bot: each hub gets its own Telegram bot." ;;
   esac   # github: github_ready says what it is and what it runs
 }
+# claude_installer_ok: Claude Code's installer URL is https (file:// only for tests); else the reason, and 1
+claude_installer_ok() {
+  case "$ADE_CLAUDE_INSTALLER" in https://*) return 0 ;; file://*) file_urls_ok && return 0 ;; esac
+  echo "the installer must be an https URL (got $ADE_CLAUDE_INSTALLER)"; return 1
+}
+# claude_installer: Claude Code's own installer, run once (curl | bash, as its page says); ~/.local/bin, where it puts
+# claude, joins PATH. 0 = claude is found after it; else CLAUDE_WHY says why (ade setup's guide and ade install, A47)
+CLAUDE_WHY=""
+claude_installer() {
+  local proto="=https" rc; file_urls_ok && proto="=https,file"   # file:// only for tests
+  CLAUDE_WHY="$(claude_installer_ok)" || return 1
+  PATH="$HOME/.local/bin:$PATH"
+  curl --proto "$proto" --proto-redir "$proto" --tlsv1.2 -fsSL "$ADE_CLAUDE_INSTALLER" | bash; rc=$?; hash -r
+  CLAUDE_WHY="The installer ran, but claude is not on PATH yet"; [ "$rc" = 0 ] || CLAUDE_WHY="The Claude Code installer did not finish (exit $rc)"
+  [ "$rc" = 0 ] && command -v claude > /dev/null 2>&1
+}
 guide_install_claude() {
-  local proto="=https"; file_urls_ok && proto="=https,file"   # file:// only for tests
-  case "$ADE_CLAUDE_INSTALLER" in https://*) ;; file://*) [ "$proto" != "=https" ] || die 1 "the installer must be an https URL (got $ADE_CLAUDE_INSTALLER)" ;;
-    *) die 1 "the installer must be an https URL (got $ADE_CLAUDE_INSTALLER)" ;; esac
-  local rc why
+  local why; why="$(claude_installer_ok)" || die 1 "$why"
   yes_no "Claude Code is not installed. Install it now? This runs: curl -fsSL $ADE_CLAUDE_INSTALLER | bash" ||
     die 1 "install Claude Code yourself, then run ade setup again: $CLAUDE_INSTALL_CMD"
-  PATH="$HOME/.local/bin:$PATH"
   while :; do
-    curl --proto "$proto" --proto-redir "$proto" --tlsv1.2 -fsSL "$ADE_CLAUDE_INSTALLER" | bash; rc=$?; hash -r
-    why="The installer ran, but claude is not on PATH yet"; [ "$rc" = 0 ] || why="The Claude Code installer did not finish (exit $rc)"
-    if [ "$rc" = 0 ] && command -v claude > /dev/null 2>&1; then break; fi
-    failed install "$why"
+    claude_installer && break
+    failed install "$CLAUDE_WHY"
     [ "$CHOICE" = retry ] || { echo "To install it yourself, run:"; echo "  $CLAUDE_INSTALL_CMD"; die 1 "then run ade setup again (in a new terminal, so claude is found)"; }
   done
   claude_update
@@ -5014,7 +5025,8 @@ pkgs_install() {   # <tool>...: one question at a terminal, then brew install or
   local all="${pre:+$pre && }$cmd"
   if agent_context; then echo "ade installs nothing from an agent session; run it yourself at a terminal: $all"; return 1; fi
   { [ -t 0 ] && : < /dev/tty; } 2> /dev/null || { echo "to install them, run at a terminal: $all (or ade setup --tools)"; return 1; }
-  tty_confirm "Install $pkgs now? This runs: $all" || { echo "nothing installed (later: ade setup --tools)"; return 1; }
+  if [ "${INSTALL_YES:-}" = 1 ]; then echo "installing $pkgs: $all"   # ade install asked once already (A47)
+  else tty_confirm "Install $pkgs now? This runs: $all" || { echo "nothing installed (later: ade setup --tools)"; return 1; }; fi
   tmp="$(mk_tmp)" || tmp=""
   # pre, cmd: ade's own words (the package names above), split on purpose. Their lines are shown as they come and kept,
   # so a failure can be said in one plain line (install_why); ade repairs nothing itself (no brew trust)
@@ -5121,10 +5133,11 @@ bun_install() {
   echo "bun $BUN_VERSION: ade downloads it from github.com/oven-sh/bun, checks its sha256 and"
   # shellcheck disable=SC2088  # a literal ~ for the person to read
   echo "puts it in ~/.bun/bin/bun. Homebrew is not used, and no script is run."
-  tty_confirm "Install bun now?" || { echo "nothing installed (later: ade setup --tools)"; return 2; }
+  [ "${INSTALL_YES:-}" = 1 ] || tty_confirm "Install bun now?" || { echo "nothing installed (later: ade setup --tools)"; return 2; }
   while :; do
     echo "downloading bun $BUN_VERSION from github.com/oven-sh/bun"
     if bun_fetch; then bun_rc; hash -r; echo "installed: bun $BUN_VERSION in ~/.bun/bin/bun"; return 0; fi
+    [ "${INSTALL_YES:-}" != 1 ] || { echo "$BUN_WHY (details: $BUN_DETAILS)" | no_ctl; return 1; }   # ade install: reported, the rest goes on
     failed "$kind" "$BUN_WHY" "$BUN_DETAILS"
     [ "$CHOICE" = retry ] || { [ "$CHOICE" != manual ] || bun_manual; return 1; }
   done
@@ -5152,6 +5165,79 @@ setup_tools_steps() {   # the first steps of ade setup: the required tools, then
     case " $ext " in *" yazi "*) echo "  ade files uses yazi only with ADE_FILES=yazi: $YAZI_WARNING." ;; esac
     tools_install $ext || true; }
   return 0
+}
+
+# ade install (story A47): everything ADE needs on this computer, in one go. It looks first and changes nothing: the
+# required tools (as ade setup --tools required), Claude Code, Better Terminal (A46) and ade itself, each with its
+# version and the newest. Then one question; each part installs with its existing installer (pkgs_install and
+# bun_install without their own questions, Claude Code's installer, that release tag's install.sh, self_update), and a
+# part that fails is reported while the rest go on. Never a skill or a plugin (owner rule M3): that is ade setup's,
+# which asks first. Only a person at a terminal; never from an agent session.
+INSTALL_NEXT="next: ade setup (your hub, sign-ins and keys; it asks before any skill)"
+inst_line() { printf '  %-16s %s\n' "$1" "$2"; }
+inst_say() {   # <part> <state todo|current|skipped> <note>: the plan's line
+  case "$2" in todo) inst_line "$1" "to install: $3" ;; current) inst_line "$1" "installed: $3" ;; *) inst_line "$1" "skipped: $3" ;; esac
+}
+cmd_install() {
+  local check=0 a miss v tnew="" anew="" st_t st_c st_b st_a n_t n_c n_b n_a rc=0 cl
+  for a in "$@"; do case "$a" in --check) check=1 ;; *) die 2 "usage: ade install [--check]" ;; esac; done
+  # shellcheck disable=SC2086  # tool names, one word each
+  miss="$(tools_missing $REQUIRED_TOOLS)"
+  if [ -n "$miss" ]; then st_t=todo; n_t="$miss (as ade setup --tools required)"; else st_t=current; n_t="$REQUIRED_TOOLS"; fi
+  if cl="$(PATH="$HOME/.local/bin:$PATH" command -v claude 2> /dev/null)"; then
+    v="$("$cl" --version < /dev/null 2> /dev/null | head -1 | no_ctl | cut -c1-40)"
+    st_c=current; n_c="${v:-a version it does not say} (claude update keeps it current)"
+  else st_c=todo; n_c="Claude Code (its installer: $ADE_CLAUDE_INSTALLER)"; fi
+  term_find
+  case "$(term_os)" in
+    macos|linux)
+      if ! tnew="$(term_latest)"; then st_b=skipped; n_b="could not read the newest release (offline?)${TERM_VER:+; $TERM_VER stays}"
+      elif [ -z "$TERM_KIND" ]; then st_b=todo; n_b="$tnew (newest)"
+      elif [ -n "$TERM_VER" ] && ! ver_gt "$tnew" "$TERM_VER"; then st_b=current; n_b="$TERM_VER"
+      else st_b=todo; n_b="${TERM_VER:-an unknown version} -> $tnew (newest)"; fi ;;
+    *) st_b=skipped; n_b="macOS and Linux only" ;;
+  esac
+  if [ -z "$ADE_VERSION" ]; then st_a=current; n_a="a checkout; git pull updates it"
+  elif ! anew="$(latest_version)"; then st_a=skipped; n_a="could not read the latest version (offline?); $ADE_VERSION stays"
+  elif ver_gt "$anew" "$ADE_VERSION"; then st_a=todo; n_a="$ADE_VERSION -> $anew (newest)"
+  else st_a=current; n_a="$ADE_VERSION"; fi
+  echo "ade install: what this computer has (nothing is changed yet)"
+  inst_say tools "$st_t" "$n_t"; inst_say "Claude Code" "$st_c" "$n_c"; inst_say "Better Terminal" "$st_b" "$n_b"; inst_say ade "$st_a" "$n_a"
+  case " $st_t $st_c $st_b $st_a " in
+    *" todo "*) ;;
+    *" skipped "*) echo "ade install: nothing to install now (skipped: see above)"; echo "$INSTALL_NEXT"; return 0 ;;
+    *) echo "ade install: everything is installed"; echo "$INSTALL_NEXT"; return 0 ;;
+  esac
+  if [ "$check" = 1 ]; then echo "ade install --check: nothing changed; ade install installs these after one yes"; echo "$INSTALL_NEXT"; return 0; fi
+  if agent_context; then echo "ade install installs nothing from an agent session (an agent cannot answer for you); run it at a terminal: ade install"; return 2; fi
+  { [ -t 0 ] && : < /dev/tty; } 2> /dev/null || { echo "ade install installs nothing without a terminal; run it at a terminal: ade install"; return 2; }
+  tty_confirm "Install these now?" || { echo "nothing installed (later: ade install)"; echo "$INSTALL_NEXT"; return 1; }
+  INSTALL_YES=1
+  if [ "$st_t" = todo ]; then echo "== tools: $miss"
+    # shellcheck disable=SC2086
+    tools_install $miss; miss="$(tools_missing $miss)"
+    if [ -z "$miss" ]; then st_t=installed; n_t="${n_t% (as ade setup --tools required)}"; else st_t=failed; n_t="still missing: $miss"; fi
+  fi
+  if [ "$st_c" = todo ]; then echo "== Claude Code: $ADE_CLAUDE_INSTALLER"
+    if claude_installer; then st_c=installed; n_c="$(claude --version < /dev/null 2> /dev/null | head -1 | no_ctl | cut -c1-40)"
+    else st_c=failed; n_c="$CLAUDE_WHY"; echo "$CLAUDE_WHY"; fi
+  fi
+  if [ "$st_b" = todo ]; then echo "== Better Terminal $tnew"
+    if term_install "$tnew"; then st_b=installed; n_b="$tnew"; ! term_running || n_b="$tnew; restart it to use it"
+    else st_b=failed; n_b="see above; the app is unchanged"; fi
+  fi
+  if [ "$st_a" = todo ]; then echo "== ade $anew"
+    if self_update 0 "$anew"; then st_a=installed; n_a="$anew"; else st_a=failed; n_a="see above; ade $ADE_VERSION stays"; fi
+  fi
+  INSTALL_YES=""
+  echo "ade install:"
+  for a in "tools|$st_t|$n_t" "Claude Code|$st_c|$n_c" "Better Terminal|$st_b|$n_b" "ade|$st_a|$n_a"; do
+    v="${a#*|}"; case "${v%%|*}" in
+      installed) inst_line "${a%%|*}" "installed (${v#*|})" ;; current) inst_line "${a%%|*}" "already current (${v#*|})" ;;
+      failed) inst_line "${a%%|*}" "failed (${v#*|})"; rc=1 ;; *) inst_line "${a%%|*}" "skipped (${v#*|})" ;;
+    esac
+  done
+  echo "$INSTALL_NEXT"; return "$rc"
 }
 
 # files_py <op> [args]: where, kind, explore, show, pick. Run with -I (never a module from the folder being browsed);
@@ -8707,7 +8793,7 @@ EOF
 # story A29: every command the dispatcher below knows, for ade <cmd> --help and the unknown-command line
 ADE_COMMANDS="setup work status project hub claude home ui dash web files view docs shot keys chat dispatch notify method
 models roles doctor sync context agent-run orchestrator clean reset uninstall update restore init agent skills connect
-open version help"
+open version help install"
 is_command() { case "$1" in ""|*[!a-z-]*) return 1 ;; esac; case " $ADE_COMMANDS " in *[[:space:]]"$1"[[:space:]]*) return 0 ;; esac; return 1; }
 # edit_distance <a> <b>: the Levenshtein distance (short words only)
 edit_distance() {
@@ -8791,7 +8877,7 @@ case "$cmd" in
     fi ;;
 esac
 case "$cmd" in   # A12: the daily update check, never for the commands tmux and ade itself run all the time
-  version|--version|-v|help|--help|-h|update|web) ;;
+  version|--version|-v|help|--help|-h|update|install|web) ;;
   ui) { [ $# -eq 0 ] || [ "$1" = --detach ]; } && update_check ;;
   *) update_check ;;
 esac
@@ -8826,6 +8912,7 @@ case "$cmd" in
   restore) cmd_restore "$@" ;;
   connect) cmd_connect "$@" ;;
   update) cmd_update "$@" ;;
+  install) cmd_install "$@" ;;
   reset) cmd_reset reset "$@" ;;
   uninstall) cmd_reset uninstall "$@" ;;
   shot) cmd_shot "$@" ;;
