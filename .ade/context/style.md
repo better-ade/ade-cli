@@ -44,3 +44,4 @@
 - `ade setup` (the guide): bold step headings, a mark on each `checked:` line, a summary.
 - `ade hub new`: the `run_logged` spinner and a summary (not when the guide runs it).
 - Any `run_logged` command: the spinner.
+- Prompts (story U11): `ask_choice` and `ask_yn` take keys only when `STYLE=color`; see `prompts.md`.
