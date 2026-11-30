@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.18
+- `ade claude <hub>` opens the hub you name (A35): `ade claude .` from a shell inside `ade ui` opened the first hub,
+  because the tab's inherited `ADE_HUB` won. A hub path (`.` included) now picks that hub; an inherited `ADE_HUB` that
+  differs from this folder's hub says so.
+- The browser plugin is on by default (A36): `ade claude` enables `browser@ade-skills` with `ade@ade-skills`, each only
+  when missing, so an owner's `false` stays off; `ade reset` removes both.
+- `ade update` brings an older hub onto the template's updater (A37): a hub made before ade-brain 1.1.0 has no
+  `bin/update`. At a terminal, after the hub's pull, `ade update` fetches ade-brain's newest release tag (1.1.1 or
+  later) over https into a temporary folder and runs its `bin/update` on the hub, which shows what changes and asks
+  first.
+- A professional look at a terminal (U10): `ade update`, `hub new` and setup show colour by role, aligned marks
+  (✓ ! ✗ → ·, with ASCII fallbacks), `[n/N]` steps with their times, a spinner with elapsed time, and a closing
+  summary. Off a terminal (a pipe, CI, an agent session) the output is unchanged; `NO_COLOR` or `TERM=dumb` give mono.
+- Interactive prompts (U11): at a colour terminal a choice is a menu (↑/↓ or j/k, Enter; Space marks in a
+  multi-select; typed numbers and names still work) and a y/n takes one key. Reset and uninstall still need a typed
+  "yes". Piped, CI, agent sessions, `NO_COLOR` and `ADE_STYLE=plain` get the old prompts byte for byte.
+- `ade` reads ade-skills v0.11.0 by default, whose `ade` plugin adds the `shot` skill for `ade shot` (A44).
+
 ## 0.2.17
 - Clearer errors and help for a new user (A29): an unknown command is one line, with "did you mean" for a close
   match. `ade <command> --help`, `-h` and `ade help <command>` show that command's help before anything else runs;

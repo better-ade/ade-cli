@@ -33,7 +33,7 @@ Inside a hub (a copy of [ade-brain](https://github.com/better-ade/ade-brain)) it
 the hub stays the single source of truth and `ade` stays thin. Inside a project it sets up the ADE method, specialist
 agents and skills from their own repos, at pinned versions, and never overwrites a file you already have.
 
-> **Status:** version `0.2.17`. Built: the hub and project commands (A1), orchestrators (A2), `hub new` (A3),
+> **Status:** version `0.2.18`. Built: the hub and project commands (A1), orchestrators (A2), `hub new` (A3),
 > `ade claude` (A4), `ade setup` (A5), `ade ui` (A6), skills (A7), `clean`, `reset` and `uninstall` (A9), `restore`
 > (A10), `update` and update notices (A11, A12), the file viewer (A15), the guided first run (A18), `ade web` (A19),
 > `ade shot` (A20), `ade project` (A21), `ade connect` (A16), a raw Ubuntu install (A22), the tools step (A23), `ade hub import` (I3), `ade shot`
@@ -82,7 +82,7 @@ downloads `bun` itself, and asks for your git name and email when git has none y
 ```bash
 ade help                         # Start here, then every command, one line each
 ade help work                    # one command's entry (or ade work --help)
-ade version                      # ade 0.2.17
+ade version                      # ade 0.2.18
 
 # In a project (any git repo); no hub needed
 ade init                         # copy ade-method at its pinned tag; lists what it kept
