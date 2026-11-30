@@ -187,6 +187,24 @@ script's exit code unchanged. A hub is a folder with `bin/lib.sh` and `hub.conf`
   `.ade/method-version`; ade-skills and ade-agent-registry their pins, when in use.
 - Needed from the hub: `bin/chat send <text>` sends one line on the hub's channel (Telegram); faked in tests.
 
+## Better Terminal (A46, A47)
+- The app of better-ade/ade-terminal. It publishes **no `release.json`**: its newest version is read from
+  `.../ade-terminal/releases/latest/download/SHA256SUMS` (64 KiB at most), whose `Better.Terminal_<X.Y.Z>_*` asset
+  names must all carry one and the same version. It is the A12 component `ade-terminal` (urgency always `normal`,
+  no `min_supported`, no summary); its banner says "Better Terminal".
+- Found at: macOS `Better Terminal.app` in `$ADE_PREFIX` when set, else `/Applications`, else `~/Applications`
+  (version: `Contents/Info.plist` `CFBundleShortVersionString`); Linux the `better-terminal` .deb (`dpkg-query`), else
+  the AppImage ade put at `$ADE_TERMINAL_DIR/ade` (default `~/.local/share/better-terminal`, never `~/.local/bin/ade`,
+  which is ade itself), its version in `~/.config/ade/terminal-version`.
+- Installed only with that release tag's own installer, `$ADE_TERMINAL_RAW/v<X.Y.Z>/docs/install.sh --version
+  v<X.Y.Z>` (default `https://raw.githubusercontent.com/better-ade/ade-terminal`), never main's; stdin closed;
+  install.sh checks the download against the release's SHA256SUMS, and ade refuses where no `shasum`/`sha256sum`
+  exists. Only at a terminal, never in an agent session. A running app is never quit.
+- macOS: ade keeps the previous app as `Better Terminal.old.app` beside it, and puts it back when install.sh fails or
+  the new app does not say the version asked for.
+- **Residual risk (stated):** install.sh and SHA256SUMS come from the same repo and release, so the check proves
+  integrity, not authenticity (as A12's).
+
 ## `ade files`, `ade view`, the link picker and the tools ade installs (A15)
 - Roots (no question): the hub's physical path, every checkout in `projects/*/ACCESS.md` and `ops/*/ACCESS.md`
   (`| Repo | Checkout | Branch |`, absolute or `~/`), and the git top level of the working folder (`ade view --cwd

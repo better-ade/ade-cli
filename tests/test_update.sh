@@ -297,6 +297,64 @@ bootstrap_failure_reported() {   # AC5
   assert_contains "$FAKE_LOG" "brain update" "it ran"; assert_contains "$T/out" "unchanged" "says the hub is unchanged"
 }
 
-ALL="updates_before_launch once_per_day env_skips failure_never_blocks other_launchers ui_updates self_replaced_by_rename broken_release_kept_out hub_ff_only nothing_killed_and_notified restart_when_idle check_changes_nothing ui_reloads hub_untracked_files previous_kept_and_rollback cut_short_refused never_executable_before_check interrupted_cleans_up old_hub_bootstrapped bootstrap_only_at_a_terminal bootstrap_needs_a_new_release bootstrap_skipped bootstrap_failure_reported bootstrap_runs_the_tag_only"
+# story A46: Better Terminal in ade update. A fake release (term_fakes: SHA256SUMS and the tag's install.sh, file://),
+# the app as a folder with its Info.plist in $ADE_PREFIX, a uname that says Darwin, a pgrep that says whether it runs.
+term_fixture() {   # [installed version] [release version]
+  fresh; self_fixture; fake_tools; term_fakes "$T/fakebin" "${2:-0.28.0}"; [ -z "${1:-}" ] || term_app "$1"
+  printf '#!/bin/bash\nexit "${TERM_RUNNING:-1}"\n' > "$T/fakebin/pgrep"; chmod +x "$T/fakebin/pgrep"
+}
+term_at_terminal() { pty_run "" "$BASH" "$ADE" update "$@" > "$T/out" 2>&1; }
+term_updates_when_newer() {   # AC1
+  term_fixture 0.27.0; TERM_RUNNING=0 term_at_terminal || { cat "$T/out"; fail "update exit"; }
+  assert_contains "$TERM_LOG" "install.sh --version v0.28.0 tag=v0.28.0 prefix=$ADE_PREFIX" "that tag's install.sh, --version v0.28.0"
+  assert_eq "$(term_ver)" 0.28.0 "the new app"; assert_eq "$(term_ver "$ADE_PREFIX/Better Terminal.old.app")" 0.27.0 "the previous app kept"
+  assert_contains "$T/out" "Better Terminal 0.27.0 -> 0.28.0 installed: restart it to use it" "a running app is not quit"
+}
+term_up_to_date() {   # AC2
+  term_fixture 0.28.0; term_at_terminal || { cat "$T/out"; fail "update exit"; }
+  assert_contains "$T/out" "Better Terminal: up to date (0.28.0)" "says so"; [ ! -s "$TERM_LOG" ] || fail "no install"
+  term_fixture 0.29.0; term_at_terminal || { cat "$T/out"; fail "update exit"; }
+  assert_contains "$T/out" "Better Terminal: up to date (0.29.0)" "never older"; [ ! -s "$TERM_LOG" ] || fail "no downgrade"
+}
+term_not_installed_skipped() {   # AC3: the summary (not plain: at a terminal, mono)
+  term_fixture; ( unset ADE_STYLE; NO_COLOR=1 term_at_terminal ) || { cat "$T/out"; fail "update exit"; }
+  [ ! -s "$TERM_LOG" ] && [ ! -e "$ADE_PREFIX/Better Terminal.app" ] || fail "nothing installed"
+  grep "skipped" "$T/out" | grep -q "Better Terminal (not installed" || { cat "$T/out"; fail "the summary lists it as skipped"; }
+  bash "$ADE" update --check > "$T/out" 2>&1; assert_contains "$T/out" "Better Terminal: not installed; skipped" "--check says so too"
+}
+term_check_only() {   # AC4
+  term_fixture 0.27.0; bash "$ADE" update --check > "$T/out" 2>&1 || { cat "$T/out"; fail "check exit"; }
+  assert_contains "$T/out" "Better Terminal 0.27.0 -> 0.28.0 (install.sh --version v0.28.0" "names the version it would install"
+  [ ! -s "$TERM_LOG" ] || fail "no install"; assert_eq "$(term_ver)" 0.27.0 "unchanged"
+  [ ! -e "$ADE_PREFIX/Better Terminal.old.app" ] || fail "nothing copied"
+}
+term_agent_refused() {   # AC5 (and without a terminal)
+  term_fixture 0.27.0; CLAUDECODE=1 term_at_terminal; assert_contains "$T/out" "run ade update at a terminal to install it" "agent: says where"
+  [ ! -s "$TERM_LOG" ] || fail "agent: no install"; assert_eq "$(term_ver)" 0.27.0 "agent: unchanged"
+  bash "$ADE" update < /dev/null > "$T/out" 2>&1; assert_contains "$T/out" "run ade update at a terminal to install it" "no terminal: says where"
+  [ ! -s "$TERM_LOG" ] || fail "no terminal: no install"
+}
+term_failure_isolated() {   # AC6
+  term_fixture 0.27.0; TERM_FAIL=1 term_at_terminal; assert_eq "$?" 1 "a failed install fails the update"
+  assert_contains "$TERM_LOG" "install.sh --version v0.28.0" "it ran"; assert_eq "$(term_ver)" 0.27.0 "the app is unchanged"
+  [ ! -e "$ADE_PREFIX/Better Terminal.old.app" ] || fail "the kept copy went back into place"
+  assert_contains "$T/out" "install.sh failed" "says so"; assert_contains "$T/out" "checksum mismatch" "with the installer's reason"
+  assert_contains "$FAKE_LOG" "claude plugin update git@ade-skills" "the plugins step ran"; assert_contains "$FAKE_LOG" "claude update" "Claude Code ran"
+  assert_contains "$T/out" "a checkout" "the ade step ran"
+  rm -rf "$T/gh/better-ade/ade-terminal"; : > "$TERM_LOG"; term_at_terminal; assert_eq "$?" 1 "offline fails the step"
+  assert_contains "$T/out" "could not read the newest release" "offline: says so"; assert_eq "$(term_ver)" 0.27.0 "offline: unchanged"
+  assert_contains "$T/out" "a checkout" "offline: the rest still runs"
+}
+term_banner() {   # AC7: the daily release check (A12) names a new Better Terminal once
+  term_fixture 0.27.0; unset ADE_NO_UPDATE_CHECK; export ADE_NO_AUTO_UPDATE=1; U="$HOME/.config/ade/updates"
+  bash "$ADE" hub list > /dev/null 2> "$T/e1"
+  for i in $(seq 1 150); do [ -d "$U/fetching" ] || break; sleep 0.1; done
+  bash "$ADE" hub list > /dev/null 2> "$T/e2"; bash "$ADE" hub list > /dev/null 2> "$T/e3"
+  assert_contains "$T/e2" "ade: Better Terminal 0.28.0 is out (you have 0.27.0): run ade update" "the banner"
+  assert_not_contains "$T/e3" "is out" "once per version"
+}
+
+ALL="updates_before_launch once_per_day env_skips failure_never_blocks other_launchers ui_updates self_replaced_by_rename broken_release_kept_out hub_ff_only nothing_killed_and_notified restart_when_idle check_changes_nothing ui_reloads hub_untracked_files previous_kept_and_rollback cut_short_refused never_executable_before_check interrupted_cleans_up old_hub_bootstrapped bootstrap_only_at_a_terminal bootstrap_needs_a_new_release bootstrap_skipped bootstrap_failure_reported bootstrap_runs_the_tag_only
+term_updates_when_newer term_up_to_date term_not_installed_skipped term_check_only term_agent_refused term_failure_isolated term_banner"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok

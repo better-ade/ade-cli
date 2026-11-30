@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+- `ade update` updates Better Terminal (A46): when the app is installed and a newer release is out, at a terminal it
+  runs that release tag's own `install.sh --version vX.Y.Z` (which checks the download against the release's
+  SHA256SUMS), keeps the previous app as `Better Terminal.old.app` and puts it back when the install fails. A running
+  app is never quit: the summary says to restart it. `--check` names the version; an agent session is told to run it
+  at a terminal; not installed, it is listed as skipped. The daily release check names a new Better Terminal once.
+  ade-terminal publishes no `release.json`, so its version is read from the release's SHA256SUMS.
+
 ## 0.2.18
 - `ade claude <hub>` opens the hub you name (A35): `ade claude .` from a shell inside `ade ui` opened the first hub,
   because the tab's inherited `ADE_HUB` won. A hub path (`.` included) now picks that hub; an inherited `ADE_HUB` that
