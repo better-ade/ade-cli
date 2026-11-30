@@ -11,6 +11,151 @@ ADE_REGISTRY_REPO="${ADE_REGISTRY_REPO:-https://github.com/better-ade/ade-agent-
 ADE_REGISTRY_REF="${ADE_REGISTRY_REF:-v1.1.0}"
 
 die() { echo "ade: $2" >&2; exit "$1"; }
+# the look at a terminal (story U10; contract: .ade/context/style.md). style_init decides once, before any command:
+# STYLE=plain off a terminal (stdout not a TTY), with ADE_STYLE=plain, in CI or in an agent session: today's output,
+# byte for byte; STYLE=mono with NO_COLOR or TERM=dumb: marks, counters and the summary, no escape code and no
+# spinner; STYLE=color otherwise. STYLE_UTF=1 when the locale is UTF-8, else the marks and the spinner are ASCII.
+STYLE=plain; STYLE_UTF=0; ST_N=0; ST_TOTAL=0; ST_NEEDS=""; ST_SPIN=""
+style_init() {
+  STYLE=plain
+  if [ "${ADE_STYLE:-}" != plain ] && [ -t 1 ] && [ -z "${CI:-}" ] && ! agent_context; then
+    if [ -n "${NO_COLOR:-}" ] || [ "${TERM:-dumb}" = dumb ]; then STYLE=mono; else STYLE=color; fi
+  fi
+  case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *UTF-8*|*utf-8*|*UTF8*|*utf8*) STYLE_UTF=1 ;; *) STYLE_UTF=0 ;; esac
+}
+# st_mark <role>: ok ✓, warn !, fail ✗, next →, skip · (ASCII: ok !! xx -> -)
+st_mark() {
+  if [ "$STYLE_UTF" = 1 ]; then case "$1" in ok) printf '✓' ;; warn) printf '!' ;; fail) printf '✗' ;; next) printf '→' ;; *) printf '·' ;; esac
+  else case "$1" in ok) printf 'ok' ;; warn) printf '!!' ;; fail) printf 'xx' ;; next) printf '%s' '->' ;; *) printf '%s' '-' ;; esac; fi
+}
+# st_paint <role> <text>: the text in its role's colour (ok green, warn yellow, fail red, head bold, name and next
+# cyan, dim and skip dim); as it is unless STYLE=color
+st_paint() {
+  local c=""; [ "$STYLE" = color ] || { printf '%s' "$2"; return 0; }
+  case "$1" in ok) c=32 ;; warn) c=33 ;; fail) c=31 ;; head) c=1 ;; name|next) c=36 ;; dim|skip) c=2 ;; esac
+  if [ -n "$c" ]; then printf '\033[%sm%s\033[0m' "$c" "$2"; else printf '%s' "$2"; fi
+}
+# st_say <role> <text>: one line; plain: the text as it is; head: bold; the other roles: indented, after their mark
+st_say() {
+  if [ "$STYLE" = plain ]; then printf '%s\n' "$2"
+  elif [ "$1" = head ]; then printf '%s\n' "$(st_paint head "$2")"
+  else printf '  %s %s\n' "$(st_paint "$1" "$(st_mark "$1")")" "$2"; fi
+}
+# st_label <text>: what a spinner or the summary may show: no control character, key-shaped text hidden (A19)
+st_label() { printf '%s' "$1" | no_ctl | LC_ALL=C redact; }
+# st_spin_start <label> / st_spin_stop: a spinner on stderr with the seconds so far (STYLE=color, stderr a TTY);
+# it clears its line and shows the cursor again when stopped, and on its own when ade is gone (exit, Ctrl-C)
+st_spin_start() {
+  ST_SPIN=""; [ "$STYLE" = color ] && [ -t 2 ] || return 0
+  ( trap '' INT; exec python3 -c "$ST_PY" ade-style-spin spin "$(st_label "$1")" 1 "$STYLE_UTF" 1 ) < /dev/null > /dev/null &
+  ST_SPIN=$!
+}
+# st_cmd_label <command...>: a command's short name for a spinner (no VAR= words, no arguments): bin/init, git push
+st_cmd_label() {
+  local w; while [ $# -gt 0 ]; do case "$1" in env|*=*) shift ;; *) break ;; esac; done
+  w="${1:-}"; w="${w#./}"; case "$w" in git|gh|claude) case "${2:--}" in -*) ;; *) w="$w $2" ;; esac ;; esac
+  printf '%s' "$w" | cut -c1-40
+}
+st_spin_stop() { [ -n "${ST_SPIN:-}" ] || return 0; kill -TERM "$ST_SPIN" 2> /dev/null; wait "$ST_SPIN" 2> /dev/null; ST_SPIN=""; }
+# st_steps <N>: a run of N steps begins (ST_NEEDS: the ones that warned or failed); st_step <label> <command...>: the
+# next one, run in this shell (its variables stay): plain, as it is; else its lines are held while a spinner shows
+# "[n/N] label" and its time, then one aligned line (mark, [n/N], label, time) and its lines under it, dim. The
+# mark: ✗ when it failed, ! when it worked but a line says failed, could not, offline, refused, skipped or stopped
+st_steps() { ST_N=0; ST_TOTAL="$1"; ST_NEEDS=""; }
+st_step() {
+  local label="$1" d pid rc v c=0 sp=0; shift; ST_N=$((ST_N + 1))
+  [ "$STYLE" = plain ] && { "$@"; return; }
+  label="$(st_label "$label")"; [ "$STYLE" = color ] && c=1; [ "$c" = 1 ] && [ -t 2 ] && sp=1
+  d="$(mk_tmp)" || { "$@"; return; }
+  mkfifo "$d/f" 2> /dev/null || { rm_tmp "$d"; "$@"; return; }
+  ( trap '' INT TERM; exec python3 -c "$ST_PY" ade-style-spin step "$label" "$c" "$STYLE_UTF" "$sp" "$d/f" "$d/v" "$ST_N" "$ST_TOTAL" ) < /dev/null &
+  pid=$!
+  exec 9<> "$d/f"
+  "$@" >&9 2>&9; rc=$?
+  printf '\036%s\n' "$rc" >&9; wait "$pid" 2> /dev/null; exec 9>&-   # open until it has read all (a FIFO keeps no data unopened)
+  v="$(cat "$d/v" 2> /dev/null)"; rm_tmp "$d"
+  case "$v" in warn|fail) ST_NEEDS="$ST_NEEDS, [$ST_N/$ST_TOTAL] $label (see above)" ;; esac
+  return "$rc"
+}
+# st_summary <changed> <skipped> <needs you>: the closing block (not in plain); each part shown through st_label
+st_summary() {
+  [ "$STYLE" = plain ] && return 0
+  echo; printf '  %s\n' "$(st_paint head Summary)"
+  printf '  %s %-9s  %s\n' "$(st_paint ok "$(st_mark ok)")" changed "$(st_label "${1:-nothing}")"
+  printf '  %s %-9s  %s\n' "$(st_paint skip "$(st_mark skip)")" skipped "$(st_label "${2:-nothing}")"
+  printf '  %s %-9s  %s\n' "$(st_paint next "$(st_mark next)")" "needs you" "$(st_label "${3:-nothing}")"
+}
+# the spinner and the step renderer (argv: tag mode label color utf spin [fifo status n total]); SIGINT comes in
+# ignored (and SIGTERM, for a step); SIGTERM stops a spinner (before its handler: it ends unseen, nothing drawn yet);
+# ade gone (its parent changed) or SIGHUP stops either
+IFS= read -r -d '' ST_PY <<'PY' || :   # a heredoc: the tracer skips its body
+import os, re, select, signal, sys, time
+_, mode, label, color, utf, spin = sys.argv[1:7]
+color, spin = color == "1", spin == "1"
+frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" if utf == "1" else "|/-\\"
+parent, t0, drawn, k, stop = os.getppid(), time.time(), [False], [0], [False]
+def w(f, s):
+    try: f.write(s.encode("utf-8", "replace")); f.flush()
+    except OSError: pass
+def p(code, s): return "\033[%sm%s\033[0m" % (code, s) if color else s
+def draw(text):
+    if not spin or time.time() - t0 < 0.3: return
+    if not drawn[0]: w(sys.stderr.buffer, "\033[?25l"); drawn[0] = True
+    w(sys.stderr.buffer, "\r\033[K%s %s  %s" % (p("36", frames[k[0] % len(frames)]), text, p("2", "%ds" % int(time.time() - t0)))); k[0] += 1
+def clear():
+    if drawn[0]: w(sys.stderr.buffer, "\r\033[K\033[?25h"); drawn[0] = False
+def alive(): return os.getppid() == parent
+signal.signal(signal.SIGHUP, lambda *a: stop.__setitem__(0, True))   # the terminal session ended
+class Stop(Exception): pass
+def halt(*a): raise Stop()   # also ends a write to a terminal that is not read
+if mode == "spin":
+    signal.signal(signal.SIGTERM, halt)
+    try:
+        while not stop[0] and alive(): draw(label); time.sleep(0.1)
+    except Stop: pass
+    try: clear()
+    except Stop: pass
+    sys.exit(0)
+fifo, status, n, total = sys.argv[7:11]
+tag = "[%s/%s]" % (n, total)
+fd = os.open(fifo, os.O_RDWR)   # a writer too: no end of file before ade opens it
+buf, lines, rc = b"", [], None
+while rc is None and not stop[0]:
+    r = select.select([fd], [], [], 0.1)[0]
+    if r:
+        b = os.read(fd, 65536)
+        if not b: break
+        buf += b
+        while b"\n" in buf and rc is None:
+            l, buf = buf.split(b"\n", 1)
+            if b"\036" in l:
+                l, m = l.split(b"\036", 1); rc = int(m) if m.isdigit() else 1
+            if l or rc is None: lines.append(l)
+    elif not alive(): break
+    draw("%s %s" % (tag, label))
+if buf: lines.append(buf)
+clear()
+def clean(b):
+    s = b.decode("utf-8", "replace")
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", s)).rstrip()
+text = [clean(l) for l in lines]
+out = sys.stdout.buffer
+if rc is None:
+    for t in text:
+        if t: w(out, "      %s\n" % t)
+    try: os.unlink(fifo); os.rmdir(os.path.dirname(fifo))
+    except OSError: pass
+    sys.exit(0)
+el = time.time() - t0
+tm = "%.1fs" % el if el < 10 else ("%ds" % el if el < 60 else "%dm%02ds" % (el // 60, el % 60))
+v = "fail" if rc else ("warn" if any(re.search(r"failed|could not|offline|refused|skipped|stopped", t) for t in text) else "ok")
+mk = {"ok": "✓", "warn": "!", "fail": "✗"} if utf == "1" else {"ok": "ok", "warn": "!!", "fail": "xx"}
+cc = {"ok": "32", "warn": "33", "fail": "31"}
+w(out, "  %s %s %s  %s\n" % (p(cc[v], mk[v]), p("2", tag), p("36", "%-14s" % label), p("2", tm)))
+for t in text:
+    if t: w(out, "      %s\n" % p("2", t))
+open(status, "w").write(v)
+PY
 
 usage() {
   cat <<'HELP'
@@ -652,11 +797,11 @@ tilde() { case "$1" in "$HOME") printf '~' ;; "$HOME"/*) printf '~/%s' "${1#"$HO
 # bin/init sets), never a forced push; with --no-github there is no remote and so no push. A push that failed after
 # the commit is finished with a plain git push. A hub without bin/sync is left as it is.
 hub_first_save() {
-  local hub="$1" why later; later="cd $(tilde "$1") && bin/sync --yes && git push"
+  local hub="$1" why later; later="cd $(tilde "$1") && bin/sync --yes && git push"; HUB_UNSAVED=""
   [ -x "$hub/bin/sync" ] || return 0
   if ! command -v gitleaks > /dev/null 2>&1 || [ "$(git -C "$hub" config core.hooksPath)" != .githooks ]; then
     echo "Not saved yet: the hub's secret scan (gitleaks) is not set up here, and ade"
-    echo "does not commit without it. Later (install gitleaks first): $later"; return 0
+    echo "does not commit without it. Later (install gitleaks first): $later"; HUB_UNSAVED="save it: $later"; return 0
   fi
   if [ "$2" = 1 ]; then echo "Saving the hub's first version to your ${3#--} GitHub repository (bin/sync):"
   else echo "Saving the hub's first version (a commit here; no GitHub, so nothing is pushed):"; fi
@@ -665,7 +810,7 @@ hub_first_save() {
     why="The hub's first version was not saved: $FAIL_LINE"
     case "$FAIL_TEXT" in *"tell me who you are"*|*"user.email"*|*"user.name"*) why="git has no name and email yet: git config --global user.name and user.email" ;; esac
     failed first-save "$why" "$FAIL_FILE"
-    [ "$CHOICE" = retry ] || { echo "Going on; to save it later: $later"; return 0; }
+    [ "$CHOICE" = retry ] || { echo "Going on; to save it later: $later"; HUB_UNSAVED="save it: $later"; return 0; }
   done
   # bin/sync's PATHS leave hub.conf out on purpose; ade commits nothing more, it says so and how to do it by hand
   git -C "$hub" ls-files --error-unmatch hub.conf > /dev/null 2>&1 || [ ! -f "$hub/hub.conf" ] ||
@@ -737,6 +882,8 @@ hub_new() {
   target="$(cd "$target" && pwd -P)"; remember_hub "$target"
   hub_first_save "$target" "$gh" "$vis"
   echo "default hub: $(tilde "$target")"; [ "${GUIDE_ON:-0}" = 1 ] || echo "next: ade (what to do next)"
+  [ "${GUIDE_ON:-0}" = 1 ] || st_summary "the hub $name in $(tilde "$target"), your default hub" \
+    "$([ "$gh" = 0 ] && echo "GitHub (a local hub)")" "${HUB_UNSAVED:-}"   # story U10 (not in plain)
 }
 
 # hub_import (story I3): someone's hub, cloned to this machine and taken the hub's own way: its bin/setup, then its
@@ -1062,7 +1209,8 @@ EOF
 FAIL_FILE="~/.config/ade/last-failure"; FAIL_LINE=""; FAIL_TEXT=""
 run_logged() {
   local d="$1" out rc; shift; FAIL_LINE=""; FAIL_TEXT=""
-  out="$( (cd "$d" && "$@") 2>&1 < /dev/null)"; rc=$?
+  [ "$STYLE" = color ] && st_spin_start "$(st_cmd_label "$@")"   # story U10: a spinner while it runs, at a terminal
+  out="$( (cd "$d" && "$@") 2>&1 < /dev/null)"; rc=$?; st_spin_stop
   if [ "$rc" = 0 ]; then [ -z "$out" ] || printf '%s\n' "$out" | no_ctl | { if [ -n "${RUN_HIDE:-}" ]; then grep -Ev -- "$RUN_HIDE" || :; else cat; fi; }; return 0; fi
   printf '%s\n' "$out" | no_ctl | LC_ALL=C redact | write_conf_file last-failure
   FAIL_LINE="$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -1)"; [ -n "$FAIL_LINE" ] || FAIL_LINE="exit $rc"
@@ -1879,7 +2027,7 @@ guide_checked() {   # <step>: one line, after the step, from its state now
   fi
 }
 guide() {   # [1: the list is already shown]: exit 0 at the end, 1 when a step stopped, 2 when refused
-  local id n=0 total did=0 herr left="" hub st
+  local id n=0 total did=0 herr left="" hub st pre skipped=""
   herr="$( (find_hub) 2>&1 > /dev/null)"
   if [ -n "$herr" ] && ! printf '%s' "$herr" | grep -q "no hub found"; then echo "$herr" >&2; exit 2; fi
   ASK_AGAIN="ade setup"; GUIDE_ON=1; total="$(echo $GUIDE_STEPS | wc -w | tr -d ' ')"
@@ -1889,20 +2037,32 @@ guide() {   # [1: the list is already shown]: exit 0 at the end, 1 when a step s
   for id in $GUIDE_STEPS; do n=$((n + 1))
     if [ "$id" = tools ]; then   # offered in every run once the hub is there: what is connected, and the rest
       guide_hub > /dev/null || continue
-      echo; echo "Step $n of $total: $(guide_title "$id")"; guide_about "$id"; guide_run "$id"; guide_checked "$id"; continue
+      pre=1; [ "$STYLE" = plain ] || { guide_state tools > /dev/null || pre=0; }
+      echo; st_say head "Step $n of $total: $(guide_title "$id")"; guide_about "$id"; guide_run "$id"; guide_said "$id" "$pre"; continue
     fi
     st="$(guide_state "$id")" && continue
     # an optional step: offered in a run that did a required step, and picked up again once it was started
     case " $GUIDE_OPTIONAL " in *" $id "*) [ "$did" = 1 ] || case "$st" in "not finished"*) ;; *) continue ;; esac ;; *) did=1 ;; esac
-    echo; echo "Step $n of $total: $(guide_title "$id")"; guide_about "$id"
-    guide_run "$id"; guide_checked "$id"
+    echo; st_say head "Step $n of $total: $(guide_title "$id")"; guide_about "$id"
+    guide_run "$id"; guide_said "$id" 0
   done
   n=0; for id in $GUIDE_STEPS; do n=$((n + 1)); case " $GUIDE_OPTIONAL " in *" $id "*) continue ;; esac
     guide_state "$id" > /dev/null || { left="$n ($(guide_title "$id"))"; break; }; done
   echo
-  if [ -n "$left" ]; then echo "Not finished: step $left; run ade setup to pick up there."; return 0; fi
+  if [ "$STYLE" != plain ]; then for id in $GUIDE_OPTIONAL; do guide_state "$id" > /dev/null || skipped="$skipped, $(guide_title "$id")"; done; fi
+  if [ -n "$left" ]; then echo "Not finished: step $left; run ade setup to pick up there."; st_summary "${GUIDE_DID#, }" "${skipped#, }" "step $left"; return 0; fi
   hub="$(guide_hub)"; echo "All set: your hub $(hub_label "$hub") is ready ($(tilde "$hub"))."
   echo "next: type ade to open your workspace (your main agent, and a tab per agent)"
+  st_summary "${GUIDE_DID#, }" "${skipped#, }" ""
+}
+# guide_said <step> <1: it was done before>: guide_checked's line; at a terminal (story U10) with its mark, and a step
+# done by this run is named in the summary (GUIDE_DID)
+GUIDE_DID=""
+guide_said() {
+  local line; [ "$STYLE" = plain ] && { guide_checked "$1"; return; }
+  line="$(guide_checked "$1")"
+  if guide_state "$1" > /dev/null; then st_say ok "$line"; [ "$2" = 1 ] || GUIDE_DID="$GUIDE_DID, $(guide_title "$1")"
+  else case "$line" in *"Telegram is off"|*"no tools connected"*) st_say skip "$line" ;; *) st_say warn "$line" ;; esac; fi
 }
 
 cmd_setup() {
@@ -2087,7 +2247,7 @@ ui_bar() {
 }
 
 ui_render() {   # ui_render bar|dash <dir> [width mouse(1/0) ranges(1/0)]
-  PYTHONIOENCODING=utf-8 python3 - "$1" "$2" "${ADE_NOW:-}" "${3:-}" "${4:-0}" "${5:-0}" <<'PY'
+  ADE_STYLE_NOW="$STYLE" PYTHONIOENCODING=utf-8 python3 - "$1" "$2" "${ADE_NOW:-}" "${3:-}" "${4:-0}" "${5:-0}" <<'PY'
 import datetime, json, os, sys
 mode, d, now = sys.argv[1], sys.argv[2], sys.argv[3]
 BAR_WIDTH, BAR_MOUSE, BAR_RANGES = int(sys.argv[4] or 999), sys.argv[5] == "1", sys.argv[6] == "1"
@@ -2156,7 +2316,7 @@ if mode == "bar":
     print(" ".join(out))
 else:
     name = (read("name") or ["hub"])[0]
-    color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    color = sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("ADE_STYLE_NOW") == "color"   # ade's rule (U10)
     def c(s, code): return "\033[%sm%s\033[0m" % (code, s) if color else s
     print(c("ADE fleet · %s" % name, "1"))
     print(""); print(c("AGENTS", "1"))
@@ -4028,7 +4188,7 @@ EOF
   return 0
 }
 cmd_update() {
-  local check=0 rc=0 hub="" p plugins s line
+  local check=0 rc=0 hub="" p plugins s line cl=0 skipped=""
   local usage="usage: ade update [--check | --rollback | --auto on|off]"
   while [ $# -gt 0 ]; do case "$1" in --check) check=1; shift ;; --rollback) [ $# -eq 1 ] && [ "$check" = 0 ] || die 2 "$usage"; self_rollback; return ;;
     --auto) [ $# -eq 2 ] && [ "$check" = 0 ] || die 2 "$usage"
@@ -4037,30 +4197,44 @@ cmd_update() {
       else echo "auto-update off: ade only tells you about a new release (ade update installs it)"; fi; return 0 ;;
     *) die 2 "$usage" ;; esac; done
   UPD_CHANGED=""; RESTART_NEEDED=0
-  self_update "$check" || rc=1
-  hub="$( (find_hub) 2> /dev/null)" || hub=""
-  [ -n "$hub" ] && { if hub_update "$hub" "$check"; then [ "$HUB_SKIPPED" = 1 ] || hub_bootstrap "$hub" "$check" || rc=1; else rc=1; fi; }
-  plugins="$(ade_plugins)"
-  if command -v claude > /dev/null 2>&1; then
-    for p in $plugins; do
-      if [ "$check" = 1 ]; then echo "plugin $p: claude plugin update"
-      elif claude plugin update "$p" < /dev/null > /dev/null 2>&1; then echo "plugin $p: updated"; else echo "plugin $p: update failed"; fi
-    done
+  # the parts, counted first (story U10: [n/N] at a terminal): ade, the hub, plugins and Claude Code, ade ui
+  hub="$( (find_hub) 2> /dev/null)" || hub=""; plugins="$(ade_plugins)"; command -v claude > /dev/null 2>&1 && cl=1
+  s=""; [ -n "$hub" ] && { s="$(ui_live "$hub")" || s=""; }
+  p=1; [ -n "$hub" ] && p=$((p + 1)); [ "$cl" = 1 ] && p=$((p + 2)); [ -n "$s" ] && p=$((p + 1))
+  st_steps "$p"; [ "$STYLE" = plain ] || st_say head "ade update"
+  st_step ade self_update "$check" || rc=1
+  if [ -n "$hub" ]; then
+    if st_step "hub $(hub_label "$hub")" hub_update "$hub" "$check"; then [ "$HUB_SKIPPED" = 1 ] || hub_bootstrap "$hub" "$check" || rc=1; else rc=1; fi
+  fi
+  if [ "${cl:-0}" = 1 ]; then
+    st_step plugins upd_plugins "$check" "$plugins"
     [ "$check" = 0 ] && [ -n "$plugins" ] && UPD_CHANGED="$UPD_CHANGED, plugins"
-    if [ "$check" = 1 ]; then echo "Claude Code: claude update (running sessions keep their version until they restart)"
-    else ( unset ADE_NO_CLAUDE_UPDATE; rm -f "$CONF_DIR/claude-updated"; claude_update "$hub" ) && UPD_CHANGED="$UPD_CHANGED, Claude Code (on restart)"; fi
+    if [ "$check" = 1 ]; then st_step "Claude Code" echo "Claude Code: claude update (running sessions keep their version until they restart)"
+    else st_step "Claude Code" upd_claude "$hub" && UPD_CHANGED="$UPD_CHANGED, Claude Code (on restart)"; fi
   fi
-  if [ -n "$hub" ] && s="$(ui_live "$hub")"; then
-    if [ "$check" = 1 ]; then echo "ade ui: reloads its theme and keys (tmux source-file; stays attached)"
-    else ui_conf "$hub" "$s" | write_conf_file "ui-$s.tmux.conf"; ui_tmux source-file "$CONF_DIR/ui-$s.tmux.conf" < /dev/null && echo "ade ui: reloaded (still attached)"; fi
-  fi
+  [ -z "$s" ] || st_step "ade ui" upd_ui "$hub" "$s" "$check"
   [ "$check" = 1 ] && return 0
   [ -n "$hub" ] && restart_parts "$hub"
   if [ -n "$hub" ] && [ -n "$UPD_CHANGED" ] && [ -x "$hub/bin/notify" ]; then
     line="ade update: ${UPD_CHANGED#, }; applies on your next prompt"; case "$UPD_CHANGED" in *plugins*) line="$line (run /reload-plugins for the plugins)" ;; esac
     hub_run "$hub" notify all "$line" < /dev/null > /dev/null 2>&1 || echo "ade: bin/notify failed"
   fi
+  [ -n "$hub" ] || skipped="the hub (none found)"
+  [ "$cl" = 1 ] || skipped="${skipped:+$skipped, }plugins and Claude Code (claude is not installed)"
+  st_summary "${UPD_CHANGED#, }" "$skipped" "${ST_NEEDS#, }"
   return $rc
+}
+# the parts of ade update that are one step each (story U10): <check> <plugins>; <hub>; <hub> <session> <check>
+upd_plugins() {
+  local p; for p in $2; do
+    if [ "$1" = 1 ]; then echo "plugin $p: claude plugin update"
+    elif claude plugin update "$p" < /dev/null > /dev/null 2>&1; then echo "plugin $p: updated"; else echo "plugin $p: update failed"; fi
+  done
+}
+upd_claude() { ( unset ADE_NO_CLAUDE_UPDATE; rm -f "$CONF_DIR/claude-updated"; claude_update "$1" ); }
+upd_ui() {
+  if [ "$3" = 1 ]; then echo "ade ui: reloads its theme and keys (tmux source-file; stays attached)"
+  else ui_conf "$1" "$2" | write_conf_file "ui-$2.tmux.conf"; ui_tmux source-file "$CONF_DIR/ui-$2.tmux.conf" < /dev/null && echo "ade ui: reloaded (still attached)"; fi
 }
 
 # release manifests and update notifications (story A12): release.json of each better-ade component in use, fetched
@@ -8347,6 +8521,7 @@ cmd_version() {
 
 file_urls_ok && echo "ade: test mode (ADE_TEST_SUITE and ADE_TEST_ALLOW_FILE_URLS): file:// URLs are allowed; for the test suite only" >&2
 bun_path
+style_init   # story U10: plain, mono or color, decided once
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 # A29: help before any other check runs (no hub lookup, git check or update check), and an unknown command in one line
 case "$cmd" in

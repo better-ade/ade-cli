@@ -641,6 +641,17 @@ key_no_paste() {   # A28 AC2: the key step says never to paste a key into a chat
     "the key step says never to paste a key into a chat"
 }
 
+guide_style_summary() {   # story U10 AC7, run by tests/test_style.sh (not in ALL): the styled guide ends with the summary
+  fresh; unset ADE_STYLE CI NO_COLOR; export TERM=xterm-256color LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8; fakes; export MAKE_PROJECT=web
+  talk "\n\nacme\nstaff software engineer\nAcme\nSam\n1\n\nn\n" || { cat -v "$T/out"; fail "a working hub"; }
+  python3 -c 'import re, sys; sys.stdout.write(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", sys.stdin.read()))' < "$T/out" > "$T/plain"
+  grep -A3 "^  Summary" "$T/plain" > "$T/sum" || { cat "$T/plain"; fail "a summary block"; }
+  grep -qE "^  . changed +Sign in to Claude, Sign in to GitHub, Your hub, Your first project$" "$T/sum" || { cat "$T/sum"; fail "what changed"; }
+  grep -qE "^  . skipped +Your tools \(optional\), Telegram \(optional\)$" "$T/sum" || { cat "$T/sum"; fail "what was skipped"; }
+  grep -qE "^  . needs you +nothing$" "$T/sum" || { cat "$T/sum"; fail "what needs you"; }
+  assert_contains "$T/plain" "✓ checked: signed in to GitHub as tester" "a done step has its mark"
+}
+
 ALL="tools_other_no_glob tools_step_in_order tools_list_from_recipes tools_connect_picked tools_noted_names_only tools_skip tools_second_run tools_nothing_secret guide_asks_git_identity guide_tools_then_first_save guide_first_save guide_install_fails guide_claude_sign_in_fails guide_gh_fails guide_repo_fails guide_init_fails guide_live_test_fails guide_empty_hint guide_session_fails hub_new_resume_flags guide_computer_relay guide_installs_claude guide_offers guide_resumes guide_choices_forgive guide_github_sign_in hub_new_forgives_and_resumes notice_one_line guide_in_computer guide_happy_path tg_one_bot key_no_paste guide_hostile"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok

@@ -22,6 +22,7 @@ fresh() {
   export ADE_NO_CLAUDE_UPDATE=1   # the Claude Code update step is tested on its own (test_update.sh)
   unset ADE_EDITOR ADE_VIEWER TERMINAL_EMULATOR ADE_UI_MOUSE ADE_UI_ARROWS   # never the host's editor or IDE terminal (U1)
   export ADE_UI=off   # ade work and ade claude never reach a real tmux server from a test (test_ui.sh turns tabs on, with its fake)
+  export ADE_STYLE=plain   # story U10: today's plain output in every pty test and golden (test_style.sh unsets it)
   export HOME="$T/home"; mkdir -p "$HOME"
   export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 }
