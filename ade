@@ -825,9 +825,41 @@ repo_failure() {
     *) kind="repo-create"; why="GitHub did not make the repository $1: $FAIL_LINE" ;;
   esac
 }
+# A50: an existing folder takes a new hub when it holds nothing but what macOS puts there (.DS_Store, .localized);
+# those go before the clone. Any other entry, a dotfile too, and it is not empty.
+dir_emptyish() {
+  local f; [ -d "$1" ] && [ ! -L "$1" ] || return 1
+  for f in "$1"/* "$1"/.[!.]* "$1"/..?*; do { [ -e "$f" ] || [ -L "$f" ]; } || continue
+    case "${f##*/}" in .DS_Store|.localized) ;; *) return 1 ;; esac; done
+}
+dir_dotonly() {   # <dir>: not empty in that sense, yet only dotfiles in it (the guide's hint says why it is not asked)
+  local f; for f in "$1"/*; do { [ -e "$f" ] || [ -L "$f" ]; } && return 1; done; ! dir_emptyish "$1"
+}
+repo_name_safe() {   # <folder name>: a lower-case repository name made from it (MyHub: myhub, "my hub": my-hub)
+  local n; n="$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]\{1,\}/-/g; s/^-*//; s/-*$//' | cut -c1-64)"; n="${n%-}"
+  printf '%s' "${n:-hub}"
+}
+ask_repo_name() {   # [default]: a repository name into ANSWER, asked until it is valid (the folder is fixed: A50)
+  while :; do
+    ask_text "Name for your hub's GitHub repository (lower-case letters, digits and -):" "${1:-}"
+    matches "$ANSWER" '^[a-z0-9][a-z0-9-]{0,63}$' && return 0; ask_say "lower-case letters, digits and - only, at most 64; type it again"
+  done
+}
+# hub_clone_in <folder> <name> <vis>: GitHub makes <name> from the template and clones it into a hidden folder beside
+# <folder>; the clone then moves into <folder>, which stays (its inode: a shell in it stays there) and is left empty
+# when anything fails
+hub_clone_in() {
+  local t="$1" s f rc
+  s="$(mktemp -d "$(dirname "$t")/.ade-new.XXXXXX")" || { FAIL_LINE="cannot make a folder in $(tilde "$(dirname "$t")")"; return 1; }
+  run_logged "$s" gh repo create "$2" --template "$ADE_HUB_TEMPLATE" "$3" --clone; rc=$?
+  if [ "$rc" = 0 ]; then for f in "$s/$2"/* "$s/$2"/.[!.]* "$s/$2"/..?*; do { [ -e "$f" ] || [ -L "$f" ]; } || continue
+    mv -- "$f" "$t/" || { rc=1; FAIL_LINE="cannot move the clone into $(tilde "$t")"; break; }; done; fi
+  rm -rf -- "$s"; [ "$rc" = 0 ] || find "$t" -mindepth 1 -delete 2> /dev/null
+  return "$rc"
+}
 hub_again() { printf 'ade hub new %s' "$1"; [ "$2" = "$HOME/hubs" ] || printf ' --dir %s' "$(tilde "$2")"; [ "$3" != --public ] || printf ' --public'; }   # <name> <dir> <vis>
 hub_new() {
-  local name="${1:-}" vis=--private dir="$HOME/hubs" gh=1 target persona="" client="" owner="" resume=0 v why kind own=0; [ $# -gt 0 ] && shift
+  local name="${1:-}" vis=--private dir="$HOME/hubs" gh=1 target persona="" client="" owner="" resume=0 v why kind own=0 ex=0 in=""; [ $# -gt 0 ] && shift
   while [ $# -gt 0 ]; do case "$1" in
     --private|--public) vis="$1"; shift ;;
     --persona|--client|--owner) [ $# -ge 2 ] && [ -n "$2" ] || die 2 "$1 needs a value"
@@ -835,28 +867,33 @@ hub_new() {
       case "$1" in --persona) persona="$2" ;; --client) client="$2" ;; *) owner="$2" ;; esac; shift 2 ;;
     --dir) [ $# -ge 2 ] || die 2 "--dir needs a folder"; dir="$2"; shift 2 ;;
     --no-github) gh=0; shift ;;
+    --in) [ $# -ge 2 ] && [ -d "$2" ] || die 2 "--in needs a folder"; in="$(cd "$2" && pwd -P)"; shift 2 ;;   # A50: the hub is this folder; <name> names its repository
     *) die 2 "usage: ade hub new <name> [--private|--public] [--dir <folder>] [--persona P --client C --owner O]" ;;
   esac; done
   matches "$name" '^[a-z0-9][a-z0-9-]{0,63}$' || die 2 "hub names are lower-case letters, digits and - (start with a letter or digit, at most 64; e.g. acme-sre)"
   case "$dir" in /*) ;; *) dir="$PWD/$dir" ;; esac
-  target="$dir/$name"
+  target="$dir/$name"; [ -z "$in" ] || { dir="$(dirname "$in")"; target="$in"; }
   [ -n "$ASK_AGAIN" ] || own=1
   [ "$own" = 0 ] || ASK_AGAIN="$(hub_again "$name" "$dir" "$vis")"
-  if [ -e "$target" ]; then
-    [ -f "$target/.git/ade-hub-new" ] || die 2 "$target already exists; pick another name or --dir"
+  if [ -e "$target" ] && [ -f "$target/.git/ade-hub-new" ]; then
     resume=1; echo "Picking up the hub $name where its set-up stopped ($(tilde "$target"))."
+  elif [ -e "$target" ] && ! dir_emptyish "$target"; then die 2 "$target already exists; pick another name or --dir"
   elif [ "$gh" = 1 ]; then
+    [ ! -e "$target" ] || { ex=1; rm -f -- "$target/.DS_Store" "$target/.localized"; }   # A50: an empty folder takes the hub
     github_ready || exit $?
     mkdir -p "$dir" || die 1 "cannot create $dir"
-    until run_logged "$dir" gh repo create "$name" --template "$ADE_HUB_TEMPLATE" "$vis" --clone; do
-      [ ! -d "$target" ] || rm -rf -- "$target"   # a clone this try left half-made (the folder was not there before it)
+    until if [ "$ex" = 1 ]; then hub_clone_in "$target" "$name" "$vis"
+      else run_logged "$dir" gh repo create "$name" --template "$ADE_HUB_TEMPLATE" "$vis" --clone; fi; do
+      [ "$ex" = 1 ] || [ ! -d "$target" ] || rm -rf -- "$target"   # a clone this try left half-made (the folder was not there before it)
       repo_failure "$name"; failed "$kind" "$why" "$FAIL_FILE"
       case "$CHOICE" in sign-in) gh_login || true ;;
-        name) ask_hub_name "$dir"; name="$ANSWER"; target="$dir/$name"; [ "$own" = 0 ] || ASK_AGAIN="$(hub_again "$name" "$dir" "$vis")" ;; esac
+        name) if [ -n "$in" ]; then ask_repo_name; name="$ANSWER"   # A50: the folder stays the hub; only the repository is renamed
+          else ask_hub_name "$dir"; name="$ANSWER"; target="$dir/$name"; ex=0; [ "$own" = 0 ] || ASK_AGAIN="$(hub_again "$name" "$dir" "$vis")"; fi ;; esac
     done
   else
+    [ ! -e "$target" ] || { ex=1; rm -f -- "$target/.DS_Store" "$target/.localized"; }
     mkdir -p "$dir" || die 1 "cannot create $dir"
-    git clone -q "$ADE_HUB_TEMPLATE_URL" "$target" || die 1 "could not clone $ADE_HUB_TEMPLATE_URL"
+    git clone -q "$ADE_HUB_TEMPLATE_URL" "$target" || { [ "$ex" = 0 ] || find "$target" -mindepth 1 -delete 2> /dev/null; die 1 "could not clone $ADE_HUB_TEMPLATE_URL"; }
     git -C "$target" remote remove origin 2> /dev/null
   fi
   [ -x "$target/bin/init" ] || die 1 "$target has no bin/init; is $ADE_HUB_TEMPLATE the hub template?"
@@ -1983,7 +2020,7 @@ guide_title() {
   case "$1" in claude-code) echo "Claude Code" ;; claude-sign-in) echo "Sign in to Claude" ;; github) echo "Sign in to GitHub" ;;
     hub) echo "Your hub" ;; tools) echo "Your tools (optional)" ;; project) echo "Your first project" ;; telegram) echo "Telegram (optional)" ;; esac
 }
-guide_hub() { (find_hub) 2> /dev/null; }
+guide_hub() { [ "${GUIDE_HERE:-0}" = 1 ] && return 1; (find_hub) 2> /dev/null; }   # A50: "here" chosen, no hub until it is made
 first_project() { local d; for d in "$1"/projects/*/; do [ -d "$d" ] && { basename "$d"; return 0; }; done; return 1; }
 guide_state() {   # <step>: its state in a few words; 0 when it is done (an optional one: when it is on)
   local hub p a; hub="$(guide_hub)" || hub=""
@@ -1994,7 +2031,8 @@ guide_state() {   # <step>: its state in a few words; 0 when it is done (an opti
       echo "not signed in" ;;
     github) command -v gh > /dev/null 2>&1 || { echo "GitHub CLI not installed"; return 1; }
       gh_signed_in && { a="$(gh_account)"; echo "signed in${a:+ as $a}"; return 0; }; echo "not signed in" ;;
-    hub) [ -n "$hub" ] || { echo "none yet"; return 1; }
+    hub) [ -z "${GUIDE_HERE_CAND:-}" ] || [ "${GUIDE_HERE_ASKED:-0}" = 1 ] || { echo "not yet: this folder ($(tilde "$(pwd -P)")) can be it"; return 1; }   # A50
+      [ -n "$hub" ] || { echo "none yet"; return 1; }
       [ -n "$(conf_get "$hub" HUB_ROOT_PROVIDER)" ] && { a="$(conf_get "$hub" HUB_PROVIDERS_UNTESTED)"; echo "$(hub_label "$hub") ($(tilde "$hub"))${a:+; $a not tested}"; return 0; }
       echo "$(hub_label "$hub"): its agents are not chosen yet" ;;
     tools) [ -n "$hub" ] || { echo "none yet"; return 1; }
@@ -2025,7 +2063,8 @@ guide_about() {   # <step>: what it is and what it changes, before it runs
       echo "sign-in is Claude Code's own, in your browser; ade stores nothing."
       echo "Never paste a key into a chat; a current hub stops it and tells you"
       echo "where it goes." ;;
-    hub) echo "Your hub is where ADE keeps its memory: a folder in ~/hubs, saved in a private"
+    hub) if [ "${GUIDE_HERE:-0}" = 1 ]; then echo "Your hub is where ADE keeps its memory: this folder ($(tilde "$(pwd -P)")), saved in a private"
+      else echo "Your hub is where ADE keeps its memory: a folder in ~/hubs, saved in a private"; fi
       echo "repository on your GitHub. ADE sets it up, then you pick its agents." ;;
     tools) echo "Optional: the tools you use for this work. ade connects the ones it has a recipe"
       echo "for (you sign in yourself, here) and notes the rest by name only; Enter skips." ;;
@@ -2082,6 +2121,52 @@ guide_git_identity() {
     git config --global user.email "$ANSWER" || die 1 "git could not save your email; run git config --global user.email you@example.com, then ade setup"; fi
   echo "checked: git commits here are by $(git config --get user.name 2> /dev/null || echo "${GIT_AUTHOR_NAME:-}") <$(git config --get user.email 2> /dev/null || echo "${GIT_AUTHOR_EMAIL:-}")>"
 }
+# A50: setup in an empty folder (or one holding only dotfiles) that is not inside a hub, while a hub is found elsewhere
+# (ADE_HUB, or the default hub): at a terminal the hub step asks whether this folder becomes the new hub (here) or that
+# hub is used (use); off a terminal or in an agent session, one line says how to make it one. GUIDE_HERE=1: here.
+# A hub whose set-up stopped in this folder (.git/ade-hub-new) is picked up here, whatever hub ADE_HUB names.
+GUIDE_HERE=0; GUIDE_HERE_ASKED=0; GUIDE_HERE_OLD=""; GUIDE_HUB_SRC=""; GUIDE_HERE_CAND=""
+here_hub() {   # [any]: the hub setup would use instead of this folder, when the question applies (any: also a folder
+  local d; pwd_hub > /dev/null 2>&1 && return 1   # holding only dotfiles, for the hint); else failure
+  d="$(pwd -P)"; [ "$d" != / ] && [ "$d" != "$HOME" ] || return 1
+  dir_emptyish "$d" || { [ "${1:-}" = any ] && dir_dotonly "$d"; } || return 1
+  (find_hub) 2> /dev/null
+}
+here_resume() {   # a half-made hub in this folder: picked up here (no question)
+  [ -f "$(pwd -P)/.git/ade-hub-new" ] || return 0
+  GUIDE_HERE=1; GUIDE_HERE_ASKED=1; [ -z "${ADE_HUB:-}" ] || [ "$ADE_HUB" = "$(pwd -P)" ] || GUIDE_HERE_OLD="$ADE_HUB"
+}
+hub_source() {   # <hub>: where setup found it
+  if [ -n "$GUIDE_HUB_SRC" ]; then echo "$GUIDE_HUB_SRC"
+  elif [ -n "${ADE_HUB:-}" ]; then [ -n "${ADE_UI_SESSION:-}" ] && echo "ADE_HUB, from this ade workspace" || echo ADE_HUB
+  elif [ "$(pwd_hub 2> /dev/null)" = "$1" ]; then echo "this folder"
+  else echo "your default hub"; fi
+}
+here_hint() {   # <hub>: off a terminal (or a folder with dotfiles in it), the one line
+  local d n; d="$(pwd -P)"; n="$(basename "$d")"
+  if dir_dotonly "$d"; then echo "this folder is not a hub; setup is using $(tilde "$1"). It is offered as a hub only when empty (it has $(cd "$d" && ls -A | head -3 | paste -sd , - | sed 's/,/, /g'))."
+  elif matches "$n" '^[a-z0-9][a-z0-9-]{0,63}$'; then echo "this folder is not a hub; setup is using $(tilde "$1"). To make it one: ade hub new $n --dir $(tilde "$(dirname "$d")")"
+  else echo "this folder is not a hub; setup is using $(tilde "$1"). To make it one: run ade setup in it at a terminal"; fi
+}
+guide_here() {   # once, before the hub step: ask here or use (GUIDE_HERE), or the hint off a terminal
+  local hub; [ "$GUIDE_HERE_ASKED" = 0 ] || return 0; GUIDE_HERE_ASKED=1
+  hub="$(here_hub any)" || return 0
+  { [ -t 0 ] && [ -t 1 ] && ! dir_dotonly "$(pwd -P)"; } || { here_hint "$hub"; return 0; }
+  ask_choice "This folder ($(tilde "$(pwd -P)")) is not a hub. Make it your new hub, or use $(hub_label "$hub") ($(hub_source "$hub"))?" here \
+    "here|make this folder your new hub" "use|use $(hub_label "$hub") ($(tilde "$hub"))" || exit 1
+  [ "$CHOICE" = here ] || return 0
+  GUIDE_HERE=1; [ -z "${ADE_HUB:-}" ] || GUIDE_HERE_OLD="$ADE_HUB"
+}
+guide_here_new() {   # the hub, made in this folder (or picked up there); then it is the hub for the rest of setup, whatever ADE_HUB was
+  local d n; d="$(pwd -P)"
+  if [ -f "$d/.git/ade-hub-new" ]; then n="$(head -1 "$d/.git/ade-hub-new")"; else n="$(basename "$d")"; fi
+  matches "$n" '^[a-z0-9][a-z0-9-]{0,63}$' || { ask_repo_name "$(repo_name_safe "$n")"; n="$ANSWER"; }   # the repository's name
+  (hub_new "$n" --in "$d") || exit $?
+  ADE_HUB="$d"; export ADE_HUB; GUIDE_HERE=0; GUIDE_HUB_SRC="made in this folder"
+}
+guide_here_tail() {   # the last line when ADE_HUB still names the old hub in the person's shell
+  [ -z "$GUIDE_HERE_OLD" ] || echo "ADE_HUB still points to $(tilde "$GUIDE_HERE_OLD") in this tab: open a new terminal, or run: unset ADE_HUB"
+}
 guide_run() {   # <step>: the step itself; it stops ade (exit) when it cannot finish
   local hub rc
   case "$1" in
@@ -2092,7 +2177,8 @@ guide_run() {   # <step>: the step itself; it stops ade (exit) when it cannot fi
       agent_context && die 2 "a person signs in to Claude; an agent cannot; then run ade setup"
       until claude auth login; do failed sign-in "The Claude sign-in did not finish"; [ "$CHOICE" = sign-in ] || return 0; done ;;
     github) github_ready ;;
-    hub) guide_hub > /dev/null || { guide_git_identity; guide_new_hub; }
+    hub) if [ "$GUIDE_HERE" = 1 ]; then guide_git_identity; guide_here_new
+      else guide_hub > /dev/null || { guide_git_identity; guide_new_hub; }; fi
       hub="$(find_hub)" || exit $?
       [ -n "$(conf_get "$hub" HUB_ROOT_PROVIDER)" ] || { setup_top "$hub"; setup_focus "$hub"; } ;;
     project) while :; do ( cmd_claude -- --permission-mode default "$SETUP_PROMPT" ); rc=$?; [ "$rc" != 0 ] || break
@@ -2182,8 +2268,11 @@ guide() {   # [1: the list is already shown]: exit 0 at the end, 1 when a step s
   herr="$( (find_hub) 2>&1 > /dev/null)"
   if [ -n "$herr" ] && ! printf '%s' "$herr" | grep -q "no hub found"; then echo "$herr" >&2; exit 2; fi
   ASK_AGAIN="ade setup"; GUIDE_ON=1; total="$(echo $GUIDE_STEPS | wc -w | tr -d ' ')"
+  here_resume   # A50: a half-made hub here is picked up; else, at a terminal, the list says this folder can be the hub
+  if [ "$GUIDE_HERE_ASKED" = 0 ] && [ -t 0 ] && [ -t 1 ] && ! agent_context; then GUIDE_HERE_CAND="$(here_hub)" || GUIDE_HERE_CAND=""; fi
   [ "${1:-0}" = 1 ] || { guide_header; guide_list; }
-  agent_context && die 2 "ade setup asks a person at a terminal; it refuses inside a Claude Code session (an agent cannot answer for you)"
+  if agent_context; then hub="$(here_hub any)" && here_hint "$hub"
+    die 2 "ade setup asks a person at a terminal; it refuses inside a Claude Code session (an agent cannot answer for you)"; fi
   setup_tools_steps
   for id in $GUIDE_STEPS; do n=$((n + 1))
     if [ "$id" = tools ]; then   # offered in every run once the hub is there: what is connected, and the rest
@@ -2191,6 +2280,7 @@ guide() {   # [1: the list is already shown]: exit 0 at the end, 1 when a step s
       pre=1; [ "$STYLE" = plain ] || { guide_state tools > /dev/null || pre=0; }
       echo; st_say head "Step $n of $total: $(guide_title "$id")"; guide_about "$id"; guide_run "$id"; guide_said "$id" "$pre"; continue
     fi
+    [ "$id" != hub ] || guide_here
     st="$(guide_state "$id")" && continue
     # an optional step: offered in a run that did a required step, and picked up again once it was started
     case " $GUIDE_OPTIONAL " in *" $id "*) [ "$did" = 1 ] || case "$st" in "not finished"*) ;; *) continue ;; esac ;; *) did=1 ;; esac
@@ -2201,18 +2291,19 @@ guide() {   # [1: the list is already shown]: exit 0 at the end, 1 when a step s
     guide_state "$id" > /dev/null || { left="$n ($(guide_title "$id"))"; break; }; done
   echo
   if [ "$STYLE" != plain ]; then for id in $GUIDE_OPTIONAL; do guide_state "$id" > /dev/null || skipped="$skipped, $(guide_title "$id")"; done; fi
-  if [ -n "$left" ]; then echo "Not finished: step $left; run ade setup to pick up there."; st_summary "${GUIDE_DID#, }" "${skipped#, }" "step $left"; return 0; fi
+  if [ -n "$left" ]; then echo "Not finished: step $left; run ade setup to pick up there."; guide_here_tail; st_summary "${GUIDE_DID#, }" "${skipped#, }" "step $left"; return 0; fi
   hub="$(guide_hub)"; echo "All set: your hub $(hub_label "$hub") is ready ($(tilde "$hub"))."
-  echo "next: type ade to open your workspace (your main agent, and a tab per agent)"
+  echo "next: type ade to open your workspace (your main agent, and a tab per agent)"; guide_here_tail
   st_summary "${GUIDE_DID#, }" "${skipped#, }" ""
 }
 # guide_said <step> <1: it was done before>: guide_checked's line; at a terminal (story U10) with its mark, and a step
 # done by this run is named in the summary (GUIDE_DID)
 GUIDE_DID=""
+guide_did_hub() { local h; [ "$1" = hub ] && h="$(guide_hub)" && echo " ($(tilde "$h"), $(hub_source "$h"))"; }   # A50: which hub
 guide_said() {
   local line; [ "$STYLE" = plain ] && { guide_checked "$1"; return; }
   line="$(guide_checked "$1")"
-  if guide_state "$1" > /dev/null; then st_say ok "$line"; [ "$2" = 1 ] || GUIDE_DID="$GUIDE_DID, $(guide_title "$1")"
+  if guide_state "$1" > /dev/null; then st_say ok "$line"; [ "$2" = 1 ] || GUIDE_DID="$GUIDE_DID, $(guide_title "$1")$(guide_did_hub "$1")"
   else case "$line" in *"Telegram is off"|*"no tools connected"*) st_say skip "$line" ;; *) st_say warn "$line" ;; esac; fi
 }
 

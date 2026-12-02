@@ -26,7 +26,7 @@ PY
 # the world: every other tool is there, the guide's steps are done (a hub with a project, claude and gh signed in);
 # bun is missing, and Homebrew is there only to show it is never asked for bun
 world() {
-  fresh; F="$T/fakebin"; H="$T/hub"; B="$HOME/.bun/bin/bun"; mkdir -p "$F" "$T/cwd"; farm
+  fresh; F="$T/fakebin"; H="$T/hub"; B="$HOME/.bun/bin/bun"; mkdir -p "$F" "$T/cwd"; : > "$T/cwd/notes.txt"; farm   # A50: a folder with a file, so setup is not asked about making it the hub
   export ADE_SKILLS_REPO="$T/no-ade-skills"   # A23: the guide's tools step never fetches recipes from the network here
   export CALLS="$T/calls" ADE_HUB="$H" SHELL=/bin/zsh; : > "$CALLS"; unset FAKE_OS FAKE_CPU FAKE_ROSETTA
   make_hub "$H" acme; printf 'HUB_NAME=acme\nHUB_ROOT_PROVIDER=anthropic\n' > "$H/hub.conf"; mkdir -p "$H/projects/web"
