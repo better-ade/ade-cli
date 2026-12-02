@@ -64,7 +64,7 @@ STUB
   chmod +x "$F"/*; cp "$F/gh" "$T/gh.real"; cp "$F/claude" "$T/claude.fake"
   make_template; export ADE_HUB_TEMPLATE_URL="$T/template"; unset DISPLAY ADE_COMPUTER_MARKER
   export ADE_SKILLS_REPO="$T/no-ade-skills"   # A23: the tools step's recipes are never fetched from the network here
-  mkdir -p "$T/cwd"
+  mkdir -p "$T/cwd"; : > "$T/cwd/notes.txt"   # A50: a folder with a file (an empty one is asked whether it becomes the hub)
 }
 # the hub template: bin/init lists four personas and writes hub.conf (or fails while $T/init.fail exists); bin/agent
 # passes the live test; bin/keys and bin/chat are quiet
@@ -646,12 +646,91 @@ guide_style_summary() {   # story U10 AC7, run by tests/test_style.sh (not in AL
   talk "\n\nacme\nstaff software engineer\nAcme\nSam\n1\n\nn\n" || { cat -v "$T/out"; fail "a working hub"; }
   python3 -c 'import re, sys; sys.stdout.write(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", sys.stdin.read()))' < "$T/out" > "$T/plain"
   grep -A3 "^  Summary" "$T/plain" > "$T/sum" || { cat "$T/plain"; fail "a summary block"; }
-  grep -qE "^  . changed +Sign in to Claude, Sign in to GitHub, Your hub, Your first project$" "$T/sum" || { cat "$T/sum"; fail "what changed"; }
+  grep -qE "^  . changed +Sign in to Claude, Sign in to GitHub, Your hub \\(~/hubs/acme, your default hub\\), Your first project$" "$T/sum" || { cat "$T/sum"; fail "what changed"; }
   grep -qE "^  . skipped +Your tools \(optional\), Telegram \(optional\)$" "$T/sum" || { cat "$T/sum"; fail "what was skipped"; }
   grep -qE "^  . needs you +nothing$" "$T/sum" || { cat "$T/sum"; fail "what needs you"; }
   assert_contains "$T/plain" "✓ checked: signed in to GitHub as tester" "a done step has its mark"
 }
 
-ALL="tools_other_no_glob tools_step_in_order tools_list_from_recipes tools_connect_picked tools_noted_names_only tools_skip tools_second_run tools_nothing_secret guide_asks_git_identity guide_tools_then_first_save guide_first_save guide_install_fails guide_claude_sign_in_fails guide_gh_fails guide_repo_fails guide_init_fails guide_live_test_fails guide_empty_hint guide_session_fails hub_new_resume_flags guide_computer_relay guide_installs_claude guide_offers guide_resumes guide_choices_forgive guide_github_sign_in hub_new_forgives_and_resumes notice_one_line guide_in_computer guide_happy_path tg_one_bot key_no_paste guide_hostile"
+# A50: ade setup in an empty folder that is not a hub, with a hub found elsewhere: make this folder the hub, or use that one
+GD() { local d="$1" k="$2"; shift 2; (cd "$d" && pty_run "$k" env PATH="$F:$T/sys" COLUMNS=80 LINES=24 "$BASH" "$ADE" "$@") > "$T/out" 2>&1; }
+AD() { local d="$1"; shift; (cd "$d" && PATH="$F:$T/sys" "$BASH" "$ADE" "$@") > "$T/out" 2>&1; }   # without a terminal
+here_fixture() {   # fakes, both sign-ins, the hub acme (agents not chosen yet: the hub step would set it up), an empty folder
+  fresh; fakes; signed_in claude gh; unset ADE_UI_SESSION   # never the host's ade workspace
+  A hub new acme --persona tech-lead --client Acme --owner Sam < /dev/null || { cat "$T/out"; fail "hub acme"; }
+  ACME="$HOME/hubs/acme"; HERE="$HOME/work/newhub"; mkdir -p "$HERE"; : > "$HERE/.DS_Store"; : > "$CALLS"
+}
+here_asks_with_ade_hub() {   # A50 AC1
+  here_fixture; local q="This folder (~/work/newhub) is not a hub. Make it your new hub, or use acme"
+  ADE_HUB="$ACME" GD "$HERE" "" setup
+  assert_contains "$T/out" "$q (ADE_HUB)?" "asks, naming the folder, the hub and ADE_HUB"
+  assert_contains "$T/out" "here" "here is a choice"; assert_contains "$T/out" "use" "and use"
+  ADE_HUB="$ACME" ADE_UI_SESSION=ade-acme-000000 GD "$HERE" "" setup
+  assert_contains "$T/out" "$q (ADE_HUB, from this ade workspace)?" "in a tab of an ade workspace, says so"
+  [ -z "$(ls "$HERE")" ] || fail "the end of input makes nothing"
+}
+here_asks_with_default_hub() {   # A50 AC2
+  here_fixture; GD "$HERE" "" setup
+  assert_contains "$T/out" "This folder (~/work/newhub) is not a hub. Make it your new hub, or use acme (your default hub)?" "names your default hub"
+}
+here_makes_this_folder_the_hub() {   # A50 AC3
+  here_fixture; local ino; ino="$(ls -di "$HERE" | awk '{ print $1 }')"; export MAKE_PROJECT=web
+  ADE_HUB="$ACME" GD "$HERE" "\ntech-lead\nAcme\nSam\n1\n\nn\n" setup
+  [ -f "$HERE/bin/lib.sh" ] && [ -f "$HERE/hub.conf" ] || { cat "$T/out"; fail "the folder itself is the hub"; }
+  [ ! -e "$HERE/newhub" ] && [ ! -e "$HOME/hubs/newhub" ] || fail "not a subfolder, not ~/hubs"
+  assert_eq "$(ls -di "$HERE" | awk '{ print $1 }')" "$ino" "the same folder (the shell in it stays there)"
+  [ -f "$HERE/.DS_Store" ] || fail "its dotfiles are kept"
+  assert_contains "$CALLS" "gh repo create newhub" "the hub's own repository, named after the folder"
+  assert_eq "$(cat "$HOME/.config/ade/hub")" "$HERE" "the default hub"
+  assert_contains "$HERE/hub.conf" "HUB_ROOT_PROVIDER" "its agents are chosen"
+  assert_not_contains "$ACME/hub.conf" "HUB_ROOT_PROVIDER" "never the other hub's"
+  assert_contains "$T/out" "ADE_HUB still points to ~/hubs/acme in this tab: open a new terminal, or run: unset ADE_HUB" "how to leave the old hub"
+  here_fixture; GD "$HERE" "\ntech-lead\nAcme\nSam\n1\n\nn\n" setup
+  [ -f "$HERE/hub.conf" ] || { cat "$T/out"; fail "with the default hub too"; }
+  assert_not_contains "$T/out" "unset ADE_HUB" "no ADE_HUB: no line about it"
+}
+here_use_keeps_today() {   # A50 AC4
+  here_fixture; ADE_HUB="$ACME" GD "$HERE" "use\n1\n\nn\n" setup
+  assert_contains "$ACME/hub.conf" "HUB_ROOT_PROVIDER" "the other hub is set up"
+  [ ! -e "$HERE/hub.conf" ] || fail "no hub here"; assert_not_contains "$CALLS" "repo create" "no hub is made"
+}
+here_not_asked_when_not_empty_or_in_hub() {   # A50 AC5
+  here_fixture; : > "$HERE/notes.txt"; GD "$HERE" "" setup
+  assert_not_contains "$T/out" "is not a hub" "a folder with a file: not asked"
+  assert_contains "$T/out" "Pick one" "today's path: the hub's agents"
+  mkdir -p "$ACME/projects/empty"; GD "$ACME/projects/empty" "" setup
+  assert_not_contains "$T/out" "is not a hub" "a folder inside a hub: not asked"
+  rm "$HERE/notes.txt"; rm -rf "$ACME" "$HOME/.config/ade/hub"; GD "$HERE" "" setup
+  assert_not_contains "$T/out" "is not a hub" "no hub at all: not asked"
+  assert_contains "$T/out" "Name for your hub" "today's path: a new hub in ~/hubs"
+}
+here_no_terminal_hint() {   # A50 AC6
+  local hint="this folder is not a hub; setup is using ~/hubs/acme. To make it one: ade hub new newhub --dir ~/work"
+  here_fixture; AD "$HERE" setup < /dev/null
+  assert_not_contains "$T/out" "Make it your new hub" "no terminal: nothing asked"; assert_contains "$T/out" "$hint" "the hint line"
+  (export CLAUDECODE=1; GD "$HERE" "\n" setup); assert_not_contains "$T/out" "Make it your new hub" "an agent session: nothing asked"
+  assert_contains "$T/out" "$hint" "the hint line there too"
+  assert_eq "$(ls "$HERE")" "" "nothing made"; assert_not_contains "$CALLS" "repo create" "no repository"
+}
+hub_new_into_empty_folder() {   # A50 AC7
+  fresh; fakes; signed_in claude gh; mkdir -p "$HOME/p/foo" "$HOME/p/bar"; : > "$HOME/p/foo/.DS_Store"; : > "$HOME/p/bar/notes.txt"
+  A hub new foo --dir "$HOME/p" --persona tech-lead --client Acme --owner Sam < /dev/null || { cat "$T/out"; fail "an empty folder takes the hub"; }
+  [ -f "$HOME/p/foo/hub.conf" ] && [ -f "$HOME/p/foo/bin/lib.sh" ] && [ -f "$HOME/p/foo/.DS_Store" ] || fail "the hub is there, its dotfile kept"
+  A hub new bar --dir "$HOME/p" --persona tech-lead --client Acme --owner Sam < /dev/null; assert_eq "$?" 2 "a non-empty folder is refused"
+  assert_contains "$T/out" "already exists" "says so"; assert_not_contains "$CALLS" "repo create bar" "before any repository"
+  [ "$(ls -A "$HOME/p/bar")" = notes.txt ] || fail "and it is left as it was"
+  echo "fails: the name is taken" > "$T/repo.fail"; touch "$T/repo.half"; mkdir -p "$HOME/p/baz"; : > "$HOME/p/baz/.envrc"
+  GD "$HOME" "stop\n" hub new baz --dir "$HOME/p" --persona tech-lead --client Acme --owner Sam
+  [ -d "$HOME/p/baz" ] && [ "$(ls -A "$HOME/p/baz")" = .envrc ] || { ls -A "$HOME/p/baz"; fail "a failed clone leaves the folder as it was"; }
+}
+here_summary_names_hub() {   # A50 AC8
+  here_fixture; unset ADE_STYLE CI NO_COLOR; export TERM=xterm-256color LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 MAKE_PROJECT=web
+  GD "$HERE" "\ntech-lead\nAcme\nSam\n1\n\nn\n" setup
+  python3 -c 'import re, sys; sys.stdout.write(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", sys.stdin.read()))' < "$T/out" > "$T/plain"
+  grep -A3 "^  Summary" "$T/plain" > "$T/sum" || { cat "$T/plain"; fail "a summary block"; }
+  grep -qE "changed +.*Your hub \(~/work/newhub, made in this folder\)" "$T/sum" || { cat "$T/sum"; fail "the summary names the hub and its source"; }
+}
+
+ALL="here_asks_with_ade_hub here_asks_with_default_hub here_makes_this_folder_the_hub here_use_keeps_today here_not_asked_when_not_empty_or_in_hub here_no_terminal_hint hub_new_into_empty_folder here_summary_names_hub tools_other_no_glob tools_step_in_order tools_list_from_recipes tools_connect_picked tools_noted_names_only tools_skip tools_second_run tools_nothing_secret guide_asks_git_identity guide_tools_then_first_save guide_first_save guide_install_fails guide_claude_sign_in_fails guide_gh_fails guide_repo_fails guide_init_fails guide_live_test_fails guide_empty_hint guide_session_fails hub_new_resume_flags guide_computer_relay guide_installs_claude guide_offers guide_resumes guide_choices_forgive guide_github_sign_in hub_new_forgives_and_resumes notice_one_line guide_in_computer guide_happy_path tg_one_bot key_no_paste guide_hostile"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok

@@ -31,7 +31,7 @@ PY
 # status names neither the lock nor the mode), $W/status.raw (the status lines after the first, as given),
 # $W/<name>.fail (a fake fails once per line of it, that line on stderr; brew prints the whole file)
 world() {
-  fresh; F="$T/fakebin"; W="$T/tg"; H="$T/hub"; mkdir -p "$F" "$W" "$T/cwd"; farm
+  fresh; F="$T/fakebin"; W="$T/tg"; H="$T/hub"; mkdir -p "$F" "$W" "$T/cwd"; : > "$T/cwd/notes.txt"; farm   # A50: a folder with a file, so setup is not asked about making it the hub
   export ADE_SKILLS_REPO="$T/no-ade-skills"   # A23: the guide's tools step never fetches recipes from the network here
   export CALLS="$T/calls" ENVS="$T/envs" FT="$T" ADE_HUB="$H" ADE_TG_WAIT=1; : > "$CALLS"; : > "$ENVS"
   printf 'fails() { [ -s "$FT/tg/$1" ] || return 1; head -1 "$FT/tg/$1" >&2; sed 1d "$FT/tg/$1" > "$FT/tg/$1.n"; mv "$FT/tg/$1.n" "$FT/tg/$1"; }\n' > "$T/fails.sh"

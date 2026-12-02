@@ -327,6 +327,19 @@ script's exit code unchanged. A hub is a folder with `bin/lib.sh` and `hub.conf`
 - `ade hub new`: a clone whose `bin/init` has not finished holds `.git/ade-hub-new` (the hub name); `ade hub new
   <name>` with that folder picks up there, and the guide's hub step picks up the first one under `~/hubs`. `bin/init`
   gets every answer as a flag, with stdin closed. `--no-github` stays for tests and scripts; no message offers it.
+- Setup in an empty folder (A50): when the folder `ade setup` runs in is not inside a hub (`pwd_hub` fails), is empty
+  or holds only dotfiles (never `.git`), has a valid hub name as its own name, is not `~` or `/`, and a hub is found
+  elsewhere (`ADE_HUB` or `~/.config/ade/hub`), the guide asks once, before the hub step (even a done one): "This
+  folder (<path>) is not a hub. Make it your new hub, or use <hub> (<source>)?", `here` (default) or `use`; source is
+  `ADE_HUB, from this ade workspace` (`ADE_UI_SESSION` set), `ADE_HUB` or `your default hub`. `here` runs `hub_new
+  <folder name> --dir <parent>`, which takes an existing empty-or-dotfiles folder in place (same inode; dotfiles moved
+  aside while the clone runs and put back; a failed clone is emptied out of it, the folder kept); a non-empty one is
+  still refused. The new hub is the default hub and, through `ADE_HUB` exported in ade's own process, the hub for the
+  rest of setup; when `ADE_HUB` was set, the last lines add "ADE_HUB still points to <old> in this tab: open a new
+  terminal, or run: unset ADE_HUB". `use`, or a case that does not apply: as before. Off a terminal or in an agent
+  session nothing is asked or made; one line: "this folder is not a hub; setup is using <hub>. To make it one: ade
+  hub new <name> --dir <parent>". The styled summary names the hub: "Your hub (<path>, <source>)", the source of a
+  hub made there being "made in this folder".
 - Every question ade asks goes through `ask_text` or `ask_choice` (A18); `CHOICE` is never inherited.
 - `ade setup` with no flags (the guide) refuses inside an agent session (exit 2); `--check`, `--test`, `--top`,
   `--telegram` and `--tools` keep their own rules.
