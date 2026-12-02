@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.21
+- `ade setup --telegram` says when the bot dropped from a running session (A51): paired, with the session running but
+  its bot not connected, setup asked you again to open a second window and start the session. It now shows a restart
+  step (`/exit` in that window, then `bin/chat start`), with the hub's reason, and keeps your pairing. Once the bot is
+  back it checks it and goes on to the allowlist.
+
 ## 0.2.20
 - `ade setup` in an empty folder offers to make it the hub (A50): in a folder that is not in a hub and holds nothing
   (or only `.DS_Store`/`.localized`), at a terminal, setup asks `here` (the default: the folder itself becomes the hub
