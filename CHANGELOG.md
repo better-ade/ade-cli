@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.20
+- `ade setup` in an empty folder offers to make it the hub (A50): in a folder that is not in a hub and holds nothing
+  (or only `.DS_Store`/`.localized`), at a terminal, setup asks `here` (the default: the folder itself becomes the hub
+  and your default hub, and the rest of setup runs on it) or `use` (the hub from `ADE_HUB` or your default hub, named
+  with where it came from). `ade hub new <name> --dir <parent>` now accepts an existing empty `<parent>/<name>`. Piped,
+  CI and agent sessions keep the old behaviour, plus a one-line hint. The summary names the hub it set up.
+
 ## 0.2.19
 - A project folder in no hub asks how to load it (A49): at a terminal, bare `ade`, `ade claude [<path>|.]`, `ade work`
   and `ade project add` offer plain (Claude Code in the folder, no hub; the default, remembered per folder in
