@@ -948,10 +948,12 @@ hub_import() {
 
 # ade with no arguments: what to do next (story A3)
 cmd_home() {
-  local hub err
+  local hub err nh=0
+  nohub_load home "$PWD" 0 || nh=$?   # A49: a repo in no hub asks how to load it (2: off a terminal, a hint below)
   if ! hub="$(find_hub 2> /dev/null)"; then
     err="$(find_hub 2>&1 > /dev/null)"; printf '%s' "$err" | grep -q "no hub found" || echo "$err" >&2
     guide_header; guide_list   # no hub yet: the guide's steps (A18); at a terminal, the offer to start it
+    [ "$nh" != 2 ] || nohub_hint
     if agent_context; then echo "A person runs ade setup at a terminal to set up; an agent cannot answer for you."; return 0; fi
     if [ -t 0 ] && [ -t 1 ]; then ASK_AGAIN="ade setup"
       ask_yn "Set up now?" y && { guide 1; exit $?; }
@@ -1032,6 +1034,9 @@ cmd_claude() {
   elif [ -n "${ADE_HUB:-}" ] && a="$(pwd_hub)" && hub="$(find_hub)" && [ "$a" != "$hub" ]; then
     echo "ade: opening $(tilde "$hub") (ADE_HUB); this folder is in the hub $(tilde "$a"): ade claude . opens that one" >&2
   fi
+  # A49: a folder in no hub (the current one, or a folder given that is no hub) asks how to load it
+  if [ $# -eq 0 ] || [ "$1" = -- ]; then nohub_load claude "$PWD" 0 "$@"
+  elif [ -d "$1" ]; then a="$1"; shift; nohub_load claude "$a" 1 "$@"; set -- "$a" "$@"; fi
   if [ $# -gt 0 ] && [ "$1" != -- ]; then cmd_work "$@"; fi
   # with no arguments, at a terminal: the main agent runs as tab 0 of the hub's ade ui session and the person is
   # attached to it, so every later ade work is a tab beside it. Not inside that session (tab 0 runs this very
@@ -2315,6 +2320,7 @@ ui_ensure() {
 # session as a tab named after the folder. A hub that opens the tab itself leaves nothing to take in.
 cmd_work() {
   local hub s sock before n a tab="" rc RUN_HUB_WAIT=0 cl
+  [ $# -gt 0 ] || nohub_load work "$PWD" 0   # A49: no folder, a repo in no hub: ask how to load it
   # the hub's Claude Code command first: without it nothing starts (no tab, no session; ade setup --check agrees)
   # (--claude CMD is the one bin/work runs instead; a Gemini session runs no Claude Code and bin/work checks its CLI)
   if [ $# -gt 0 ] && hub="$(find_hub 2> /dev/null)"; then cl="$(hub_claude_cmd "$hub")"; a=""
@@ -7825,6 +7831,7 @@ project_one() {
     [ -n "$(proj_checkouts "$f/ACCESS.md" | grep -xF -- "$P_REPO")" ] ||
     { P_ERR="projects/$name was made, but its ACCESS.md Code row could not be written: add the checkout there by hand"; P_DETAILS="projects/$name/ACCESS.md"; return 1; }
   echo "  ACCESS.md: $(plain "$remote"), $(plain "$co"), branch $(plain "$br")"
+  nohub_plain_drop "$P_REPO"   # A49: a project now, no longer a plain session's folder
   [ "$4" = 1 ] || return 0
   if [ "$5" = 1 ] || { local ASK_EOF=no; ask_yn "  copy the ADE method into it (ade init; nothing is overwritten)?" n; }; then
     run_logged "$P_REPO" "$(ade_self)" init || echo "  ade init did not finish there ($(plain "$FAIL_LINE")); the project is added, run ade init in it later"
@@ -7889,6 +7896,8 @@ project_add() {
   done
   if [ "$scanned" = 1 ]; then [ "${#args[@]}" = 0 ] && [ -z "$name" ] || die 2 "--scan takes one folder, and no --name"
   else [ "${#args[@]}" -gt 0 ] || die 2 "$PROJECT_USAGE"; [ -z "$name" ] || [ "${#args[@]}" = 1 ] || die 2 "--name goes with one repo"; fi
+  # A49: no hub and one folder: ask how to load it (a new hub, and then the add here, is one answer)
+  [ "$scanned" = 1 ] || [ "${#args[@]}" != 1 ] || [ ! -d "${args[0]}" ] || nohub_load add "${args[0]}" 0
   hub="$(find_hub)" || exit $?
   if [ "$scanned" = 1 ]; then
     echo "git repos in $(plain "$(tilde "$(phys "$scan")")"):"
@@ -7920,6 +7929,107 @@ EOF
     else for n in "${ok[@]}"; do echo "start it later: ade work projects/$n"; done; fi
   fi
   [ "$bad" = 0 ] || { echo "$bad of ${#args[@]} failed; the rest are done" >&2; return 1; }
+}
+
+# --- a project folder in no hub (story A49; contract: .ade/context/nohub.md) ---
+# ~/.config/ade/plain: the repos whose owner chose "plain", one physical path per line; replaced with write_conf_file
+nohub_plain_has() { [ -f "$CONF_DIR/plain" ] && grep -qxF -- "$1" "$CONF_DIR/plain"; }
+nohub_plain_add() { nohub_plain_has "$1" && return 0; { cat "$CONF_DIR/plain" 2> /dev/null; printf '%s\n' "$1"; } | write_conf_file plain; }
+nohub_plain_drop() { nohub_plain_has "$1" || return 0; { grep -vxF -- "$1" "$CONF_DIR/plain" || true; } | write_conf_file plain; }
+nohub_hint() { echo "this folder is not in a hub: at a terminal, ade asks whether to make a hub for it" >&2; }
+# nohub_plain <folder> [args]: the person's Claude Code there, as a normal session: no hub, no HUB, no --remote-control
+nohub_plain() {
+  local d="$1"; shift
+  command -v claude > /dev/null 2>&1 || die 2 "Claude Code (claude) is not installed; to install it: ade setup --tools"
+  cd "$d" || die 1 "cannot enter $d"
+  unset HUB; exec claude "$@"
+}
+# nohub_link <hub> <repo>: A21's project_one (no ade init offered) and project_memory; the folder in P_NAME
+nohub_link() {
+  local rc
+  while :; do
+    project_one "$1" "$2" "" 0 0; rc=$?
+    case "$rc" in 0) break ;; 2) die 1 "$(plain "$P_ERR")" ;; esac
+    failed project "$P_ERR" "$P_DETAILS"; [ "$CHOICE" = retry ] || die 1 "stopped; to come back, run ${ASK_AGAIN:-the same command again}"
+  done
+  project_memory "$1" "$P_REPO"
+}
+# nohub_new_hub <repo>: the guide's steps not done yet, then a new hub in ~/hubs (hub_new) for this project; its path
+# in NOHUB_HUB (the default hub now)
+nohub_new_hub() {
+  local p name client owner
+  p="$(proj_name "${1##*/}")"; [ -n "$p" ] || p=project
+  command -v claude > /dev/null 2>&1 || guide_install_claude
+  claude_signed_in || guide_run claude-sign-in
+  github_ready || exit $?
+  guide_git_identity
+  while :; do
+    ask_text "Hub name" "$p-hub"
+    if ! matches "$ANSWER" '^[a-z0-9][a-z0-9-]{0,63}$'; then ask_say "lower-case letters, digits and - only, at most 64; type it again"
+    elif [ -e "$HOME/hubs/$ANSWER" ] && [ ! -f "$HOME/hubs/$ANSWER/.git/ade-hub-new" ]; then ask_say "$(tilde "$HOME/hubs/$ANSWER") is taken; type another name"
+    else name="$ANSWER"; break; fi
+  done
+  ask_text "Who this hub works for (a client or your team; shown in the hub)" "$p"; client="$ANSWER"
+  owner="$(git config --get user.name 2> /dev/null)" || owner=""
+  ask_text "Owner (your name, as it should appear in the hub)" "${owner:-${GIT_AUTHOR_NAME:-}}"; owner="$ANSWER"
+  ( GUIDE_ON=1; hub_new "$name" --client "$client" --owner "$owner" ) || exit $?
+  NOHUB_HUB="$(default_hub)"; is_hub "$NOHUB_HUB" || die 1 "the hub $name was not made; run ${ASK_AGAIN:-the same command again}"
+  [ -n "$(conf_get "$NOHUB_HUB" HUB_ROOT_PROVIDER)" ] || { setup_top "$NOHUB_HUB"; setup_focus "$NOHUB_HUB"; }
+}
+# nohub_load <home|claude|work|add> <folder> <given 0|1> [-- args]: before find_hub, for bare ade, ade claude
+# [<folder>|.], ade work (no folder) and ade project add <folder>. Returns 1 when the folder is none of its business (a
+# hub, in a hub, a hub found and no folder given, ...): the caller goes on as before. Off a terminal or in an agent
+# session it asks nothing: with no hub, today's no-hub lines and exit 2 (home: returns 2), plus one hint line.
+# Otherwise it opens the project where it is linked, or asks: plain, add (to the default hub) or hub (a new one).
+nohub_load() {
+  local cmd="$1" dir="$2" given="$3" hub="" err repo hits=() h x pick def rows=() ASK_AGAIN; shift 3
+  [ "${1:-}" != -- ] || shift
+  if hub="$(find_hub 2> /dev/null)"; then [ "$given" = 1 ] || return 1
+  else err="$(find_hub 2>&1 > /dev/null)"; case "$err" in *"no hub found"*) hub="" ;; *) return 1 ;; esac; fi
+  dir="$(phys "$dir")"; [ -n "$dir" ] || return 1
+  (cd "$dir" && pwd_hub) > /dev/null && return 1   # a hub, or a folder in one
+  repo="$(git -C "$dir" rev-parse --show-toplevel 2> /dev/null)" && repo="$(phys "$repo")" || repo=""
+  [ -n "$repo" ] || [ "$cmd" = claude ] || return 1   # not a repo: only ade claude offers the plain session
+  case "$cmd" in home) ASK_AGAIN="ade" ;; add) ASK_AGAIN="ade project add $(tilde "$dir")" ;;
+    *) ASK_AGAIN="ade $cmd"; [ "$given" = 0 ] || ASK_AGAIN="$ASK_AGAIN $(tilde "$dir")" ;; esac
+  if [ -n "$repo" ]; then   # already linked in a hub ade knows: no question
+    while IFS= read -r h; do x="$(proj_of_repo "$h" "$repo")"; [ -z "$x" ] || hits+=("$h|$x"); done < <(known_hubs)
+    if [ "${#hits[@]}" -gt 0 ]; then
+      def="$(default_hub)"; [ -z "$def" ] || def="$(phys "$def")"; pick="${hits[0]}"
+      for x in "${hits[@]}"; do [ "${x%%|*}" != "$def" ] || pick="$x"; done
+      if [ "${#hits[@]}" -gt 1 ]; then printf '%s is in %d hubs:' "$(plain "$(tilde "$repo")")" "${#hits[@]}"
+        for x in "${hits[@]}"; do printf ' %s (%s)' "$(hub_label "${x%%|*}")" "${x#*|}"; done; echo; fi
+      if [ "$cmd" = add ]; then echo "$(plain "$(tilde "$repo")") is ${pick#*|} in the hub $(hub_label "${pick%%|*}") already; left as it is"; exit 0; fi
+      echo "$(plain "$(tilde "$repo")") is ${pick#*|} in the hub $(hub_label "${pick%%|*}"); opening it there"
+      ADE_HUB="${pick%%|*}" exec "$(ade_self)" work "${pick#*|}"
+    fi
+  fi
+  if ! { [ -t 0 ] && [ -t 1 ] && ! agent_context; } 2> /dev/null; then
+    [ "$cmd" != home ] || return 2
+    if [ -z "$hub" ]; then echo "ade: $(no_hub_msg)" >&2; nohub_hint; exit 2; fi
+    nohub_hint; return 1
+  fi
+  if [ -z "$repo" ]; then
+    echo "$(plain "$(tilde "$dir")") is not in a hub, and not a git repo (a hub's projects are git repos)."
+    ask_yn "Open a plain session here?" y || { echo "nothing started"; exit 0; }
+    nohub_plain "$dir" "$@"
+  fi
+  if [ "$cmd" != add ] && nohub_plain_has "$repo"; then
+    echo "plain session (remembered in ~/.config/ade/plain; delete the line to be asked again)"; nohub_plain "$repo" "$@"; fi
+  rows=("plain|open Claude Code here, as a normal session (no hub)")
+  def="$(default_hub)"
+  if [ -n "$def" ] && is_hub "$def"; then rows+=("add|add it to your hub $(hub_label "$def") as a project"); else def=""; fi
+  rows+=("hub|make a new hub for it (in ~/hubs) and add this folder as its project")
+  echo "$(plain "$(tilde "$repo")") is not in a hub."
+  ask_choice "Load it how?" plain "${rows[@]}"
+  case "$CHOICE" in
+    plain) nohub_plain_add "$repo"; nohub_plain "$repo" "$@" ;;
+    add) h="$def" ;;
+    hub) nohub_new_hub "$repo"; h="$NOHUB_HUB"; [ "$cmd" != add ] || return 0 ;;   # project add goes on: the add is its last step
+  esac
+  nohub_link "$h" "$repo"
+  [ "$cmd" != home ] || ADE_HUB="$h" exec "$(ade_self)"
+  ADE_HUB="$h" exec "$(ade_self)" work "projects/$P_NAME"
 }
 project_list() {
   local hub d n co br up st sess=""
