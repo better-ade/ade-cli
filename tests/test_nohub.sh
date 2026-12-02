@@ -167,7 +167,7 @@ nohub_plain_remembered() {   # AC9
   nh_fixture
   N "\n" "$R" claude; is 0 "plain"
   assert_eq "$(cat "$HOME/.config/ade/plain")" "$R" "the repo path, once"
-  assert_eq "$(stat -f %Lp "$HOME/.config/ade/plain" 2> /dev/null || stat -c %a "$HOME/.config/ade/plain")" 600 "0600, as every file there"
+  assert_eq "$(stat -c %a "$HOME/.config/ade/plain" 2> /dev/null || stat -f %Lp "$HOME/.config/ade/plain")" 600 "0600, as every file there"
   N "" "$R" claude; is 0 "remembered"
   assert_contains "$T/out" "plain session (remembered in ~/.config/ade/plain; delete the line to be asked again)" "the one line"
   assert_not_contains "$T/out" "Load it how" "not asked again"
