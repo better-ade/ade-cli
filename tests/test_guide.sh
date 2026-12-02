@@ -655,15 +655,17 @@ guide_style_summary() {   # story U10 AC7, run by tests/test_style.sh (not in AL
 # A50: ade setup in an empty folder that is not a hub, with a hub found elsewhere: make this folder the hub, or use that one
 GD() { local d="$1" k="$2"; shift 2; (cd "$d" && pty_run "$k" env PATH="$F:$T/sys" COLUMNS=80 LINES=24 "$BASH" "$ADE" "$@") > "$T/out" 2>&1; }
 AD() { local d="$1"; shift; (cd "$d" && PATH="$F:$T/sys" "$BASH" "$ADE" "$@") > "$T/out" 2>&1; }   # without a terminal
-here_fixture() {   # fakes, both sign-ins, the hub acme (agents not chosen yet: the hub step would set it up), an empty folder
+here_fixture() {   # [folder name]: fakes, both sign-ins, the hub acme (agents not chosen yet: the hub step would set it up), an empty folder
   fresh; fakes; signed_in claude gh; unset ADE_UI_SESSION   # never the host's ade workspace
   A hub new acme --persona tech-lead --client Acme --owner Sam < /dev/null || { cat "$T/out"; fail "hub acme"; }
-  ACME="$HOME/hubs/acme"; HERE="$HOME/work/newhub"; mkdir -p "$HERE"; : > "$HERE/.DS_Store"; : > "$CALLS"
+  ACME="$HOME/hubs/acme"; HERE="$HOME/work/${1:-newhub}"; mkdir -p "$HERE"; : > "$HERE/.DS_Store"; : > "$CALLS"
 }
 here_asks_with_ade_hub() {   # A50 AC1
   here_fixture; local q="This folder (~/work/newhub) is not a hub. Make it your new hub, or use acme"
   ADE_HUB="$ACME" GD "$HERE" "" setup
   assert_contains "$T/out" "$q (ADE_HUB)?" "asks, naming the folder, the hub and ADE_HUB"
+  grep "4\. Your hub" "$T/out" | head -1 > "$T/line"; assert_contains "$T/line" "this folder (~/work/newhub)" "the list before the question names this folder"
+  assert_not_contains "$T/line" "acme" "not the other hub"
   assert_contains "$T/out" "here" "here is a choice"; assert_contains "$T/out" "use" "and use"
   ADE_HUB="$ACME" ADE_UI_SESSION=ade-acme-000000 GD "$HERE" "" setup
   assert_contains "$T/out" "$q (ADE_HUB, from this ade workspace)?" "in a tab of an ade workspace, says so"
@@ -679,7 +681,9 @@ here_makes_this_folder_the_hub() {   # A50 AC3
   [ -f "$HERE/bin/lib.sh" ] && [ -f "$HERE/hub.conf" ] || { cat "$T/out"; fail "the folder itself is the hub"; }
   [ ! -e "$HERE/newhub" ] && [ ! -e "$HOME/hubs/newhub" ] || fail "not a subfolder, not ~/hubs"
   assert_eq "$(ls -di "$HERE" | awk '{ print $1 }')" "$ino" "the same folder (the shell in it stays there)"
-  [ -f "$HERE/.DS_Store" ] || fail "its dotfiles are kept"
+  [ ! -e "$HERE/.DS_Store" ] || fail "only what macOS puts there was in it, and it went before the clone"
+  assert_contains "$T/out" "this folder (~/work/newhub), saved in a private" "the step says the hub is this folder"
+  assert_not_contains "$T/out" "a folder in ~/hubs" "not ~/hubs"
   assert_contains "$CALLS" "gh repo create newhub" "the hub's own repository, named after the folder"
   assert_eq "$(cat "$HOME/.config/ade/hub")" "$HERE" "the default hub"
   assert_contains "$HERE/hub.conf" "HUB_ROOT_PROVIDER" "its agents are chosen"
@@ -712,16 +716,53 @@ here_no_terminal_hint() {   # A50 AC6
   assert_contains "$T/out" "$hint" "the hint line there too"
   assert_eq "$(ls "$HERE")" "" "nothing made"; assert_not_contains "$CALLS" "repo create" "no repository"
 }
-hub_new_into_empty_folder() {   # A50 AC7
-  fresh; fakes; signed_in claude gh; mkdir -p "$HOME/p/foo" "$HOME/p/bar"; : > "$HOME/p/foo/.DS_Store"; : > "$HOME/p/bar/notes.txt"
+hub_new_into_empty_folder() {   # A50 AC7: empty means nothing but .DS_Store or .localized (review 4-6)
+  fresh; fakes; signed_in claude gh; mkdir -p "$HOME/p/foo" "$HOME/p/bar" "$HOME/p/dot"; : > "$HOME/p/foo/.DS_Store"; : > "$HOME/p/foo/.localized"
+  : > "$HOME/p/bar/notes.txt"; : > "$HOME/p/dot/.npmrc"
   A hub new foo --dir "$HOME/p" --persona tech-lead --client Acme --owner Sam < /dev/null || { cat "$T/out"; fail "an empty folder takes the hub"; }
-  [ -f "$HOME/p/foo/hub.conf" ] && [ -f "$HOME/p/foo/bin/lib.sh" ] && [ -f "$HOME/p/foo/.DS_Store" ] || fail "the hub is there, its dotfile kept"
+  [ -f "$HOME/p/foo/hub.conf" ] && [ -f "$HOME/p/foo/bin/lib.sh" ] || fail "the hub is there"
+  [ ! -e "$HOME/p/foo/.DS_Store" ] && [ ! -e "$HOME/p/foo/.localized" ] || fail "what macOS put there went before the clone"
   A hub new bar --dir "$HOME/p" --persona tech-lead --client Acme --owner Sam < /dev/null; assert_eq "$?" 2 "a non-empty folder is refused"
   assert_contains "$T/out" "already exists" "says so"; assert_not_contains "$CALLS" "repo create bar" "before any repository"
   [ "$(ls -A "$HOME/p/bar")" = notes.txt ] || fail "and it is left as it was"
-  echo "fails: the name is taken" > "$T/repo.fail"; touch "$T/repo.half"; mkdir -p "$HOME/p/baz"; : > "$HOME/p/baz/.envrc"
+  A hub new dot --dir "$HOME/p" --persona tech-lead --client Acme --owner Sam < /dev/null; assert_eq "$?" 2 "any other dotfile: not empty"
+  [ "$(ls -A "$HOME/p/dot")" = .npmrc ] || fail "and it is left as it was"; assert_not_contains "$CALLS" "repo create dot" "no repository"
+  echo "fails: the name is taken" > "$T/repo.fail"; touch "$T/repo.half"; mkdir -p "$HOME/p/baz"; : > "$HOME/p/baz/.DS_Store"
   GD "$HOME" "stop\n" hub new baz --dir "$HOME/p" --persona tech-lead --client Acme --owner Sam
-  [ -d "$HOME/p/baz" ] && [ "$(ls -A "$HOME/p/baz")" = .envrc ] || { ls -A "$HOME/p/baz"; fail "a failed clone leaves the folder as it was"; }
+  [ -d "$HOME/p/baz" ] && [ -z "$(ls -A "$HOME/p/baz")" ] || { ls -A "$HOME/p/baz"; fail "a failed clone leaves the folder there, empty"; }
+  [ -z "$(find "$HOME/p" -maxdepth 1 -name '.ade-*')" ] || fail "nothing left beside it"
+}
+here_rename_keeps_folder() {   # review 1: the name is taken on GitHub; another name is for the repository only, the hub stays here
+  here_fixture; echo "GraphQL: Name already exists on this account (createRepository)" > "$T/repo.fail"
+  ADE_HUB="$ACME" GD "$HERE" "\n\nother\ntech-lead\nAcme\nSam\n1\n\nn\n" setup
+  [ -f "$HERE/hub.conf" ] && [ -f "$HERE/bin/lib.sh" ] || { tail -20 "$T/out"; fail "the hub is this folder"; }
+  [ ! -e "$HOME/work/other" ] || fail "never a folder beside it"; assert_contains "$CALLS" "gh repo create other" "the repository is the new name"
+  assert_eq "$(cat "$HOME/.config/ade/hub")" "$HERE" "the default hub"
+  assert_contains "$HERE/hub.conf" "HUB_ROOT_PROVIDER" "setup finished on it"; assert_not_contains "$ACME/hub.conf" "HUB_ROOT_PROVIDER" "never the other hub"
+  assert_not_contains "$T/out" "is not a hub (no bin/lib.sh" "no broken ADE_HUB"
+}
+here_resumes_half_made() {   # review 2: bin/init stopped in this folder; ade setup in it again picks up there, not ADE_HUB's hub
+  here_fixture; printf 'boom\nboom\n' > "$T/init.failn"
+  ADE_HUB="$ACME" GD "$HERE" "\ntech-lead\nAcme\nSam\nstop\n" setup
+  [ -f "$HERE/.git/ade-hub-new" ] || { tail -10 "$T/out"; fail "a half-made hub here"; }; rm -f "$T/init.failn"
+  ADE_HUB="$ACME" GD "$HERE" "tech-lead\nAcme\nSam\n1\n\nn\n" setup
+  assert_contains "$T/out" "Picking up the hub newhub where its set-up stopped (~/work/newhub)" "picks up here"
+  assert_contains "$HERE/hub.conf" "HUB_ROOT_PROVIDER" "set up here"; assert_not_contains "$ACME/hub.conf" "HUB_ROOT_PROVIDER" "nothing written to the other hub"
+  assert_eq "$(cat "$HOME/.config/ade/hub")" "$HERE" "the default hub"; assert_eq "$(grep -c 'repo create' "$CALLS")" 1 "one repository"
+}
+here_name_not_repo_safe() {   # review 3: a folder name GitHub would not take is still asked; the repository gets a safe name
+  here_fixture MyHub; ADE_HUB="$ACME" GD "$HERE" "\n\ntech-lead\nAcme\nSam\n1\n\nn\n" setup
+  assert_contains "$T/out" "This folder (~/work/MyHub) is not a hub" "asked"
+  [ -f "$HERE/hub.conf" ] || { tail -20 "$T/out"; fail "the hub is this folder"; }; assert_contains "$CALLS" "gh repo create myhub" "named myhub (the default)"
+  here_fixture "my hub"; ADE_HUB="$ACME" GD "$HERE" "\nNo Good\n\ntech-lead\nAcme\nSam\n1\n\nn\n" setup
+  assert_contains "$T/out" "[my-hub]" "my-hub is suggested"; assert_contains "$T/out" "type it again" "a bad name is asked again"
+  [ -f "$HERE/hub.conf" ] || { tail -20 "$T/out"; fail "the hub is this folder"; }; assert_contains "$CALLS" "gh repo create my-hub" "named my-hub"
+}
+here_dotfile_not_empty() {   # review 4-6: a dotfile other than .DS_Store or .localized: not asked, today's path, and the hint
+  here_fixture; : > "$HERE/.envrc"; GD "$HERE" "" setup
+  assert_not_contains "$T/out" "Make it your new hub" "not asked"
+  assert_contains "$T/out" "this folder is not a hub; setup is using ~/hubs/acme" "the hint line"
+  assert_contains "$T/out" "Pick one" "today's path: the hub's agents"
 }
 here_summary_names_hub() {   # A50 AC8
   here_fixture; unset ADE_STYLE CI NO_COLOR; export TERM=xterm-256color LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 MAKE_PROJECT=web
@@ -731,6 +772,6 @@ here_summary_names_hub() {   # A50 AC8
   grep -qE "changed +.*Your hub \(~/work/newhub, made in this folder\)" "$T/sum" || { cat "$T/sum"; fail "the summary names the hub and its source"; }
 }
 
-ALL="here_asks_with_ade_hub here_asks_with_default_hub here_makes_this_folder_the_hub here_use_keeps_today here_not_asked_when_not_empty_or_in_hub here_no_terminal_hint hub_new_into_empty_folder here_summary_names_hub tools_other_no_glob tools_step_in_order tools_list_from_recipes tools_connect_picked tools_noted_names_only tools_skip tools_second_run tools_nothing_secret guide_asks_git_identity guide_tools_then_first_save guide_first_save guide_install_fails guide_claude_sign_in_fails guide_gh_fails guide_repo_fails guide_init_fails guide_live_test_fails guide_empty_hint guide_session_fails hub_new_resume_flags guide_computer_relay guide_installs_claude guide_offers guide_resumes guide_choices_forgive guide_github_sign_in hub_new_forgives_and_resumes notice_one_line guide_in_computer guide_happy_path tg_one_bot key_no_paste guide_hostile"
+ALL="here_rename_keeps_folder here_resumes_half_made here_name_not_repo_safe here_dotfile_not_empty here_asks_with_ade_hub here_asks_with_default_hub here_makes_this_folder_the_hub here_use_keeps_today here_not_asked_when_not_empty_or_in_hub here_no_terminal_hint hub_new_into_empty_folder here_summary_names_hub tools_other_no_glob tools_step_in_order tools_list_from_recipes tools_connect_picked tools_noted_names_only tools_skip tools_second_run tools_nothing_secret guide_asks_git_identity guide_tools_then_first_save guide_first_save guide_install_fails guide_claude_sign_in_fails guide_gh_fails guide_repo_fails guide_init_fails guide_live_test_fails guide_empty_hint guide_session_fails hub_new_resume_flags guide_computer_relay guide_installs_claude guide_offers guide_resumes guide_choices_forgive guide_github_sign_in hub_new_forgives_and_resumes notice_one_line guide_in_computer guide_happy_path tg_one_bot key_no_paste guide_hostile"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok

@@ -14,8 +14,8 @@ never offers a new one. When the guide does make a hub, it is always `~/hubs/<na
 `ade hub new` refuses an existing folder even when it is empty.
 
 ## The change
-- In the hub step, when the current folder is **not inside a hub** (`pwd_hub` fails) and is **empty** (or holds only
-  dotfiles such as `.DS_Store`) *(default)*, at a terminal, the guide asks:
+- In the hub step, when the current folder is **not inside a hub** (`pwd_hub` fails) and is **empty** (only `.DS_Store`
+  or `.localized` in it, which are removed before the clone) *(default)*, at a terminal, the guide asks:
   `This folder (~/Project/x) is not a hub. Make it your new hub, or use <hub> (<where it came from>)?`
   with `here` (default) and `use`. `<where it came from>` is `ADE_HUB, from this ade workspace`, `ADE_HUB` or `your
   default hub`.
