@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.19
+- A project folder in no hub asks how to load it (A49): at a terminal, bare `ade`, `ade claude [<path>|.]`, `ade work`
+  and `ade project add` offer plain (Claude Code in the folder, no hub; the default, remembered per folder in
+  `~/.config/ade/plain`), add (to your default hub, when you have one) or hub (a new hub in `~/hubs/<project>-hub`
+  with its own config, the folder linked as its project). A folder a known hub already lists opens there. Piped, CI
+  and agent sessions keep the old behaviour, plus a one-line hint.
+
 ## 0.2.18
 - `ade claude <hub>` opens the hub you name (A35): `ade claude .` from a shell inside `ade ui` opened the first hub,
   because the tab's inherited `ADE_HUB` won. A hub path (`.` included) now picks that hub; an inherited `ADE_HUB` that
