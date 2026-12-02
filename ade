@@ -1665,7 +1665,8 @@ setup_focus() {   # focus agents: several; each signed in and live-tested; only 
 # words) is not a lock. Only a hub whose status has no "mode:" line at all (an older one) is read as before: the policy
 # allowlist with "groups: 0" is the lock, and no mode is shown.
 TG_PLUGIN="telegram@claude-plugins-official"
-TG_RUN=unknown; TG_POLICY=none; TG_LOCK=unknown; TG_MODE=""; TG_WHY=""; TG_STALE=""; TG_MODELINE=0
+TG_RUN=unknown; TG_POLICY=none; TG_LOCK=unknown; TG_MODE=""; TG_WHY=""; TG_STALE=""; TG_MODELINE=0; TG_NOTWHY=""
+# (TG_NOTWHY: the hub's reason, in its fixed words, when the session runs without its bot)
 # tg_chat <hub>: TG_RUN (running, unconnected, stopped, unknown), TG_POLICY (none, or the policy's name), TG_LOCK (yes:
 # the whole line is "telegram: policy allowlist, groups: 0, locked to you"; old: it is "telegram: policy allowlist,
 # groups: 0" with nothing after; else no), TG_MODELINE (1 when the status has a "mode:" line), TG_MODE (the mode a
@@ -1674,6 +1675,7 @@ TG_RUN=unknown; TG_POLICY=none; TG_LOCK=unknown; TG_MODE=""; TG_WHY=""; TG_STALE
 tg_chat() {
   local out first pol tl ml
   out="$(hub_run "$1" chat status 2> /dev/null < /dev/null | no_ctl)"; first="$(printf '%s\n' "$out" | head -1)"
+  TG_NOTWHY="$(printf '%s\n' "$first" | sed -n 's/.*channel not connected (\([^()]*\)).*/\1/p')"   # the hub's fixed words (K3)
   case "$first" in *"channel not connected"*) TG_RUN=unconnected ;; running*|*": running"*) TG_RUN=running ;;
     stopped*|*": stopped"*) TG_RUN=stopped ;; *) TG_RUN=unknown ;; esac
   pol="$(printf '%s\n' "$out" | sed -n 's/^telegram: policy \([a-z]*\).*/\1/p' | head -1)"; TG_POLICY="${pol:-none}"
@@ -1697,7 +1699,7 @@ tg_auto_means() {
   echo "refuses risky actions. To turn it off: HUB_CHAT_MODE=manual in hub.conf."
 }
 tg_bun() { tool_present bun || [ -x "$HOME/.bun/bin/bun" ]; }
-tg_left() {   # <hub>: the first thing not done (token bun plugin start pair allowlist test service); nothing when all is
+tg_left() {   # <hub>: the first thing not done (token bun plugin start restart pair allowlist test service); nothing when all is
   local hub="$1"
   key_stored "$hub" telegram < /dev/null || { echo token; return 0; }
   tg_bun || { echo bun; return 0; }
@@ -1706,7 +1708,7 @@ tg_left() {   # <hub>: the first thing not done (token bun plugin start pair all
   # not locked: the person's steps. A bot that already passed its test (HUB_CHAT=telegram) and still has the policy
   # allowlist stays on, in manual mode, and says so (tg_line); ade setup --telegram offers the lock again (tg_finish)
   if [ "$TG_POLICY" != allowlist ] || { ! tg_locked && [ "$(conf_get "$hub" HUB_CHAT)" != telegram ]; }; then
-    if [ "$TG_RUN" != running ]; then echo start; elif [ "$TG_POLICY" = none ]; then echo pair; else echo allowlist; fi
+    if [ "$TG_RUN" = unconnected ]; then echo restart; elif [ "$TG_RUN" != running ]; then echo start; elif [ "$TG_POLICY" = none ]; then echo pair; else echo allowlist; fi
     return 0
   fi
   [ "$(conf_get "$hub" HUB_CHAT)" = telegram ] || { echo test; return 0; }   # written once the test passed
@@ -1714,7 +1716,7 @@ tg_left() {   # <hub>: the first thing not done (token bun plugin start pair all
 }
 tg_what() {   # <id>: the one thing that is left, as what to do
   case "$1" in token) echo "enter your bot's token" ;; bun) echo "install bun" ;; plugin) echo "install the Telegram plugin" ;;
-    start) echo "start your bot's session" ;; pair) echo "pair your Telegram account" ;;
+    start) echo "start your bot's session" ;; restart) echo "restart your bot's session" ;; pair) echo "pair your Telegram account" ;;
     allowlist) echo "allow only your account" ;; test) echo "pass the bot's test" ;; service) echo "start it in the background" ;; esac
 }
 tg_state() {   # <hub>: on, "not finished: <what is left>" or off; 0 only when on
@@ -1732,6 +1734,11 @@ tg_show() {   # <hub> <start|pair|allowlist>: that one step, with the exact text
     start) echo "Your turn: open a second terminal window (keep this one open) and type:"
       echo "  $(tg_hub_cd "$1") && bin/chat start"
       echo "Claude Code opens there with your bot attached. Leave it open." ;;
+    restart) echo "Your turn: your bot is not connected to the session in your other window"
+      [ -z "$TG_NOTWHY" ] || echo "(the hub says: $TG_NOTWHY)."
+      echo "In that window type /exit, then:"
+      echo "  $(tg_hub_cd "$1") && bin/chat start"
+      echo "Your pairing is kept. Leave the new session open." ;;
     pair) echo "Your turn: in Telegram, send your bot any message. It replies with a pairing"
       echo "code. In the Claude Code window you opened, type (with your code):"
       echo "  /telegram:access pair <code>" ;;
@@ -1745,7 +1752,7 @@ tg_show() {   # <hub> <start|pair|allowlist>: that one step, with the exact text
 }
 tg_seen() {   # <start|pair|allowlist>: what the hub's bin/chat status says now, for the line when the step is not done
   case "$1:$TG_RUN" in
-    start:unconnected) echo "The session runs, but your bot has not connected to it yet" ;;
+    start:unconnected|restart:*) echo "The session runs, but your bot has not connected to it yet" ;;
     start:*) echo "The session with your bot is not running yet" ;;
     pair:*) echo "Your Telegram account is not paired yet" ;;
     *) if [ "$TG_POLICY" = allowlist ]; then echo "The bot is not locked to your account alone yet (policy allowlist, not locked)"
@@ -1756,17 +1763,17 @@ tg_person() {   # <hub> <step>: shown, waited for, checked (bin/chat status); 1 
   local hub="$1" id="$2" ok
   agent_context && { echo "The next step is for a person, at a terminal; an agent cannot do it."; return 1; }
   while :; do
-    [ "$id" != allowlist ] || tg_chat "$hub"
+    case "$id" in allowlist|restart) tg_chat "$hub" ;; esac   # the lock's mode words, the hub's reason
     tg_show "$hub" "$id"
     ask_read "Press Enter when done (or type later):" || { ask_stop; return 1; }
     [ "$ANSWER" != later ] || return 1
     tg_chat "$hub"; ok=0
-    case "$id" in start) [ "$TG_RUN" = running ] && ok=1 ;; pair) [ "$TG_POLICY" != none ] && ok=1 ;; allowlist) tg_locked && ok=1 ;; esac
+    case "$id" in start|restart) [ "$TG_RUN" = running ] && ok=1 ;; pair) [ "$TG_POLICY" != none ] && ok=1 ;; allowlist) tg_locked && ok=1 ;; esac
     [ "$ok" = 0 ] || break
     failed tg-wait "$(tg_seen "$id")" "the hub's own words: ade chat status"
     [ "$CHOICE" = again ] || return 1
   done
-  case "$id" in start) echo "checked: the session is running, with your bot connected" ;; pair) echo "checked: your Telegram account is paired" ;;
+  case "$id" in start|restart) echo "checked: the session is running, with your bot connected" ;; pair) echo "checked: your Telegram account is paired" ;;
     allowlist) echo "checked: only your account reaches the bot" ;; esac
 }
 tg_wait_running() {   # <hub>: up to ADE_TG_WAIT seconds (default 30) for bin/chat status to say running
@@ -1836,7 +1843,7 @@ setup_telegram() {
     case "$left" in
       "") break ;;
       token) tg_later token; return 0 ;;   # the key store no longer lists it
-      start|pair|allowlist) did=1; tg_person "$hub" "$left" || { tg_later "$left"; return 0; } ;;
+      start|restart|pair|allowlist) did=1; tg_person "$hub" "$left" || { tg_later "$left"; return 0; } ;;
       *) did=1; tg_auto "$hub" "$left" || { tg_later "$left"; return 0; } ;;
     esac
   done

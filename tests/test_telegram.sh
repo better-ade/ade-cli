@@ -419,6 +419,20 @@ tools_report_brew_failures() {   # the same two failures in ade setup --tools, a
   FAKE_OS=Linux talk "y\n" setup --tools required; grep -qE "^apt-get install -y tmux gitleaks$" "$CALLS" || { cat "$CALLS" "$T/out"; fail "apt has gitleaks (Ubuntu 24.04)"; }
 }
 
-ALL="tg_token_asked_once tg_full_run tg_lock_then_auto tg_lock_line_exact tg_one_step_at_a_time tg_resumes tg_states tg_steps_fail tg_bun_fails tools_report_brew_failures"
+tg_bot_dropped() {   # A51: paired, the session runs, the bot dropped: restart it, never the first step again
+  world; person; token_there; plugin_there
+  echo pairing > "$W/access"; echo ", channel not connected (the bot stopped: bin/chat logs)" > "$W/running"
+  talk "\n\nlater\n" setup --telegram; rc=$?; assert_eq "$rc" 0 "later ends the step"
+  assert_not_contains "$T/out" "open a second terminal" "the session runs: never the first step's text"
+  for s in "Your turn: your bot is not connected to the session in your other window" "(the hub says: the bot stopped: bin/chat logs)." "In that window type /exit, then:" "  cd $H && bin/chat start"; do assert_contains "$T/out" "$s" "the step: $s"; done
+  assert_contains "$T/out" "The session runs, but your bot has not connected to it yet" "Enter with the bot still gone: said"
+  assert_eq "$(last_line)" "Telegram is not finished: restart your bot's session, then ade setup --telegram" "what is left"
+  no_wall; fits
+  talk "!: > $W/running\n\nstop\n" setup --telegram
+  assert_contains "$T/out" "checked: the session is running, with your bot connected" "the bot back: checked"
+  assert_contains "$T/out" "  /telegram:access policy allowlist" "then the next step"
+}
+
+ALL="tg_token_asked_once tg_full_run tg_lock_then_auto tg_lock_line_exact tg_one_step_at_a_time tg_resumes tg_states tg_steps_fail tg_bun_fails tools_report_brew_failures tg_bot_dropped"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok
