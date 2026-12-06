@@ -195,3 +195,72 @@ NO_CHROMIUM = ("Playwright's Chromium is not installed, so there is no browser t
 - `install.sh`, `bin/server install` and the ADE Computer image, which already install Chromium.
 - The hub's `bin/server install` has the same old-node gap (apt `nodejs`, then the same npx): an ade-brain story.
 - Windows.
+
+## Verification
+The reviewer's gate, 2026-12-06, on a325b55 (the fix round; the build is 1df02c3), branch `a53-chromium`, a clean tree,
+started once no other suite ran. `bash tests/run.sh`, run by the reviewer (never the builder), 13:41:15 to 14:10:22
+UTC, 1747 s, exit 0:
+```
+bash 5.3.20(1)-release (/opt/homebrew/bin/bash)
+ok    test_ade.sh
+ok    test_bun.sh
+ok    test_claude.sh
+ok    test_clean.sh
+ok    test_connect.sh
+ok    test_docs.sh
+ok    test_files.sh
+ok    test_guide.sh
+ok    test_hostile.sh
+ok    test_hub.sh
+ok    test_keys.sh
+ok    test_nohub.sh
+ok    test_orchestrator.sh
+ok    test_project.sh
+ok    test_prompts.sh
+ok    test_releases.sh
+ok    test_restore.sh
+ok    test_setup.sh
+ok    test_shot.sh
+ok    test_skills.sh
+ok    test_style.sh
+ok    test_telegram.sh
+ok    test_ubuntu.sh
+ok    test_ui.sh
+ok    test_update.sh
+ok    test_web.sh
+ok    test_work.sh
+ok    test_writes.sh
+EXIT=0
+seconds=1747
+```
+`bash tests/lint.sh` (shellcheck 0.11.0): `lint: ok (and a planted warning fails)`, exit 0.
+
+Review, for high risk: the build's thorough review and one adversarial pass on the stronger model (the review of
+1df02c3: node too old on Ubuntu, M2, minors 1-3); the owner chose option B ("A53 b", 2026-12-06); one fix round,
+a325b55. The reviewer checked that the fix round did what the review asked: option B, M2, minors 1-3, the README and
+install.sh. Each test for AC1-AC10 fails without its code: the developer's 12 mutations, and the reviewer's own 19 on
+scratch copies, 14 of them caught (AC2 `--with-deps` dropped, AC3 another OS goes on, AC4 no CPU check, AC5 Chromium
+never found, AC6 no agent guard for Chromium, AC7 `-ge` made `-gt` and the old `command -v npx` check, AC8 Chromium
+before node, AC9 the arm64 pin swapped, the start-file line appended after `$PATH`, no `node_path` at start, `node_path`
+like `bun_path`, AC10 no `cd "$HOME"`; `nod=0` dropped under `set -u`). Five survived; the code they break is right,
+checked by hand, and each is a follow-up test: node_install's "no", no terminal and agent session guards (by hand:
+exit 1, no download, no npx, no `~/.local/node`, no start-file line, each); the npx subshell keeping its `cd` to
+itself; the `node --version` check. No test reaches the network (the only node download is node_install's, reached
+only in `browser_world`, whose `curl` passes `file://` alone; every other pty world has node from `browser_fakes`).
+
+Minor follow-ups, none blocking: tests for node_install's three asking guards, for the npx subshell (a `cd` that leaked
+would run the rest of `ade setup` from `$HOME`) and for the `node --version` check; `node_path` also runs on the Mac and
+puts any `~/.local/node/bin` first, even one ade did not install. The dead `apt:node)` in `tool_pkg` can stay as a guard.
+
+The node pins, checked by the reviewer:
+1. Fetched https://nodejs.org/dist/v24.22.3/SHASUMS256.txt and `SHASUMS256.txt.asc` (no tarball downloaded).
+2. The `.asc` is signed with key `5BE8A3F6C8A5C01D106C0AD820B1A390B168D356` (EdDSA), which nodejs/node's README lists
+   under "Primary GPG keys for Node.js Releasers" (Antoine du Hamel).
+3. That key, from https://github.com/nodejs/release-keys (`keys/5BE8A3F6C8A5C01D106C0AD820B1A390B168D356.asc`), in a
+   throwaway GNUPGHOME: `gpg --verify` gives "Good signature" and `VALIDSIG 5BE8A3F6C8A5C01D106C0AD820B1A390B168D356`
+   (made 2026-11-11 16:40:02 UTC). The signed text is SHASUMS256.txt (one trailing blank line apart).
+4. Its lines `061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2  node-v24.22.3-linux-x64.tar.gz` and
+   `261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8  node-v24.22.3-linux-arm64.tar.gz` equal `ade`'s
+   `NODE_SHA256_LINUX_X64` and `NODE_SHA256_LINUX_ARM64`; its `.tar.xz` lines equal ade-computer's
+   `image/versions.env` pins.
+5. HEAD requests: 58,330,843 bytes (x64) and 58,051,304 bytes (arm64), about 55 MiB, as the prompt says.
