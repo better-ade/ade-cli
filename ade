@@ -200,9 +200,9 @@ Hubs:
               code too); --print-link: the running page's address, else nothing and exit 1; --stop: stops the running
               one (Ctrl-C does too)
   setup       ade setup [--check | --test [provider|telegram] | --top | --telegram | --tools | --diagrams]: the guide, one step at a time (resumes where you are)
-  claude      ade claude [<hub>] [<folder>] [-- claude args]: the orchestrator at the hub root, as tab 0 of ade ui when tmux
-              is there (ADE_UI=off: in this terminal); with a folder, ade work <folder>; a hub path (. in a hub) picks
-              that hub over ADE_HUB
+  claude      ade claude [--new] [<hub>] [<folder>] [-- claude args]: the orchestrator at the hub root, as tab 0 of ade ui
+              when tmux is there (ADE_UI=off: in this terminal), going on with its last conversation (--new: a new
+              one); with a folder, ade work <folder>; a hub path (. in a hub) picks that hub over ADE_HUB
   hub         ade hub new <name> [--private|--public] [--dir <folder>] [--persona P --client C --owner O]
               | ade hub import <url|path> [--share|--handover|--clone] [--owner <name>] [--from <login|none>] [--name <new>] [--dir <folder>]
               | ade hub list | ade hub use <path>
@@ -1063,8 +1063,9 @@ skips_permissions() {
 }
 
 cmd_claude() {
-  local a hub model name cl cfg
+  local a hub model name cl cfg sf sid fresh=0
   skips_permissions "$@" && die 2 "ade claude never skips permissions (refused: $SKIP_ARG)"
+  if [ "${1:-}" = --new ]; then fresh=1; shift; fi   # story A52: the main session starts fresh
   # ade claude <hub path> (. included): that hub, whatever ADE_HUB says; a folder after it is ade work there (story A35)
   if [ $# -gt 0 ] && [ "$1" != -- ] && is_hub "$1"; then
     ADE_HUB="$(cd "$1" && pwd)" || die 2 "cannot enter $1"; export ADE_HUB; shift
@@ -1080,7 +1081,10 @@ cmd_claude() {
   # command), in an agent session, with ADE_UI=off, in the ADE app or without tmux; ade claude -- <args> runs here.
   if [ $# -eq 0 ] && [ -z "${ADE_UI_SESSION:-}" ] && [ -t 0 ] && [ -t 1 ] && ! agent_context && ui_wanted; then
     hub="$(find_hub)" || exit $?
-    if (sq "$hub"; sq "$(ade_self)") > /dev/null 2>&1; then conn_gate "$hub"; cmd_ui; exit $?; fi
+    if (sq "$hub"; sq "$(ade_self)") > /dev/null 2>&1; then
+      [ "$fresh" = 0 ] || rm -f "$hub/.local/root-session"   # tab 0 runs plain ade claude: it then starts fresh
+      conn_gate "$hub"; cmd_ui; exit $?
+    fi
   fi
   [ $# -gt 0 ] && shift
   hub="$(find_hub)" || exit $?; conn_gate "$hub"
@@ -1091,6 +1095,21 @@ cmd_claude() {
   enable_ade_plugin "$hub/.claude/settings.json" || exit 1
   cd "$hub" || die 1 "cannot enter $hub"
   HUB="$hub"; export HUB; [ -z "$cfg" ] || { CLAUDE_CONFIG_DIR="$cfg"; export CLAUDE_CONFIG_DIR; }
+  # story A52: the main session goes on where it stopped; only with no args after --, never in an agent session.
+  # Its id: .local/root-session at the hub root (here), a regular file, read at most 64 bytes, written by ade_write
+  if [ $# -eq 0 ] && ! agent_context; then
+    sf=".local/root-session"; sid=""; [ -f "$sf" ] && [ ! -L "$sf" ] && sid="$(head -c 64 "$sf" 2> /dev/null)"
+    if [ "$fresh" = 0 ] && valid_uuid "$sid" && session_file "$sid" > /dev/null; then set -- --resume "$sid"
+    else
+      [ "$fresh" = 1 ] || [ -z "$sid" ] || echo "ade: the last main session was not found; starting a new one" >&2
+      sid="$(new_uuid)" || die 1 "cannot make a session id"
+      write_py "$sf" "$sid" <<'PY' || die 1 "cannot write $hub/$sf"
+import sys
+ade_write(sys.argv[1], sys.argv[2] + "\n")
+PY
+      set -- --session-id "$sid"
+    fi
+  fi
   set -- --remote-control "$name" "$@"; [ -z "$model" ] || set -- --model "$model" "$@"   # opus[1m] never globbed
   exec "$cl" "$@"
 }
@@ -2855,6 +2874,15 @@ shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 confirm() { local ASK_EOF=no; ask_yn "$1" n; }
 # reset and uninstall ask a person at a terminal: answers come from /dev/tty, never a pipe or an agent session
 agent_context() { [ -n "${CLAUDECODE:-}${CLAUDE_CODE_ENTRYPOINT:-}${CLAUDE_CODE_SESSION_ID:-}${CLAUDE_PID:-}${CLAUDE_CODE_CHILD_SESSION:-}${CLAUDE_CODE_EXECPATH:-}" ]; }
+# valid_uuid <s>: a lower-case uuid and nothing else, so a saved id reaches a path or a flag as nothing else (story A52)
+valid_uuid() { local h='[0123456789abcdef]'; [[ $1 =~ ^$h{8}-$h{4}-$h{4}-$h{4}-$h{12}$ ]]; }
+# new_uuid: a lower-case uuid (macOS uuidgen prints upper case; a minimal Linux may have no uuidgen; python3 is ade's)
+new_uuid() { local u; u="$(uuidgen 2> /dev/null || cat /proc/sys/kernel/random/uuid 2> /dev/null || python3 -c 'import uuid; print(uuid.uuid4())' 2> /dev/null)"
+  u="$(printf '%s' "$u" | tr 'A-F' 'a-f')"; valid_uuid "$u" && echo "$u"; }
+# session_file <id>: the conversation Claude Code saved for <id> when it ran in this folder (story A52): <its config
+# folder>/projects/<this folder's physical path, each character but A-Z a-z 0-9 made a ->/<id>.jsonl. Only this
+# folder's (that --resume finds one saved under another folder is unchecked): a hub that moved starts a new one.
+session_file() { local f; f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')/$1.jsonl"; [ -f "$f" ] && echo "$f"; }
 tty_ready() {
   agent_context && die 2 "ade $1 asks a person at a terminal; it refuses inside a Claude Code session (an agent cannot answer for you); nothing changed"
   { [ -t 0 ] && : < /dev/tty; } 2> /dev/null || die 2 "ade $1 asks a person at a terminal; it refuses piped or missing answers; nothing changed"
