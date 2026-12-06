@@ -4934,27 +4934,28 @@ clip_copy() {   # <path>: onto the clipboard on stdin (clip_cmd), shell-quoted u
 
 # the tools ade uses: the required ones (checked by install.sh and ade setup) and the viewer extras (one step in ade
 # setup); ade setup --tools installs what is missing with Homebrew (macOS) or apt (Ubuntu), after a yes at a terminal;
-# bun comes from its own release (bun_install), with neither; Chromium from the pinned Playwright MCP (chromium_install)
+# bun comes from its own release (bun_install), with neither; node on Linux from nodejs.org (node_install), never apt;
+# Chromium from the pinned Playwright MCP (chromium_install)
 REQUIRED_TOOLS="git python3 curl tmux gh gitleaks bun node chromium"   # curl before bun (A22); node before chromium (A53)
 EXTRA_TOOLS="yazi bat glow poppler chafa code"
 tool_bin() { local c; for c in "$1" $([ "$1" = bat ] && echo batcat); do command -v "$c" 2> /dev/null && return 0; done; return 1; }   # Ubuntu names bat batcat
-tool_present() { case "$1" in poppler) command -v pdftotext && command -v pdftoppm ;; node) command -v node && command -v npx ;;
+tool_present() { case "$1" in poppler) command -v pdftotext && command -v pdftoppm ;; node) node_ok ;;
   chromium) shot_py chromium ;; *) tool_bin "$1" ;; esac > /dev/null 2>&1; }
 tools_missing() { local t out=""; for t in "$@"; do tool_present "$t" || out="${out:+$out }$t"; done; echo "$out"; }
 tool_what() {
   case "$1" in
     git) echo "required: hubs and projects are git repositories" ;; python3) echo "required: ade reads JSON with it" ;;
-    curl) echo "required: ade downloads bun, Claude Code and its updates with it" ;;
+    curl) echo "required: ade downloads bun, node (Linux), Claude Code and its updates with it" ;;
     tmux) echo "required: ade ui" ;; gh) echo "required: ade hub new on GitHub" ;;
     gitleaks) echo "required: the hub's secret scan before each save" ;; bun) echo "required: the Telegram plugin runs on it" ;;
-    node) echo "required: the agents' browser runs on it (npx, the Playwright MCP)" ;;
+    node) echo "required: the agents' browser runs on it (node $NODE_MIN or newer, with npx)" ;;
     chromium) echo "required: the agents' browser and ade shot (Playwright's Chromium)" ;;
     yazi) echo "extra: ade files with ADE_FILES=yazi; not read-only" ;; bat) echo "extra: syntax colours in ade view, else less -N" ;;
     glow) echo "extra: Markdown rendered in ade view, else plain text" ;; poppler) echo "extra: PDF pages in ade view (pdftotext, pdftoppm)" ;;
     chafa) echo "extra: images on more terminals" ;; code) echo "extra: Visual Studio Code, for c in ade files and ade view" ;;
   esac
 }
-tool_pkg() { case "$1:$2" in brew:python3) echo python ;; brew:code) echo visual-studio-code ;; apt:poppler) echo poppler-utils ;; apt:node) echo "nodejs npm" ;; apt:yazi|apt:glow|apt:code) ;; *) echo "$2" ;; esac; }   # <brew|apt> <tool>
+tool_pkg() { case "$1:$2" in brew:python3) echo python ;; brew:code) echo visual-studio-code ;; apt:poppler) echo poppler-utils ;; apt:node|apt:yazi|apt:glow|apt:code) ;; *) echo "$2" ;; esac; }   # <brew|apt> <tool>
 tool_page() {   # <tool>: where to get a tool apt does not have
   case "$1" in yazi) echo "https://github.com/sxyazi/yazi/releases (ade works without it)" ;; glow) echo "https://github.com/charmbracelet/glow/releases (ade works without it)" ;; esac
 }
@@ -4980,11 +4981,12 @@ install_why() {
     *"not trusted"*|*"tap trust"*) case "$2" in *" "*) echo "Homebrew does not trust one of its taps yet (see brew trust)" ;; *) echo "Homebrew does not trust the ${2##*/} tap yet" ;; esac ;;
   esac
 }
-tools_install() {   # <tool>...: the packages (pkgs_install), bun (bun_install), then Chromium (chromium_install); 1 = one is not installed
-  local t bun=0 chr=0 rc=0 others=(); TOOLS_WHY=""
-  for t in "$@"; do case "$t" in bun) bun=1 ;; chromium) chr=1 ;; *) others+=("$t") ;; esac; done
+tools_install() {   # <tool>...: the packages (pkgs_install), bun (bun_install), node (Homebrew's on the Mac, else node_install), then Chromium (chromium_install); 1 = one is not installed
+  local t bun=0 nod=0 chr=0 rc=0 others=(); TOOLS_WHY=""
+  for t in "$@"; do case "$t" in bun) bun=1 ;; node) if on_macos; then others+=(node); else nod=1; fi ;; chromium) chr=1 ;; *) others+=("$t") ;; esac; done
   [ "${#others[@]}" = 0 ] || pkgs_install "${others[@]}" || rc=1
   [ "$bun" = 0 ] || bun_install || rc=1
+  [ "$nod" = 0 ] || node_install || rc=1
   [ "$chr" = 0 ] || chromium_install || rc=1
   return "$rc"
 }
@@ -4998,13 +5000,101 @@ chromium_install() {   # 1 = not installed
   elif [ "$(uname 2> /dev/null)" = Linux ] && command -v apt-get > /dev/null 2>&1; then cmd="npx -y $BROWSER_MCP_PKG install-browser --with-deps chromium"
   else echo "chromium: ade installs it on macOS and Ubuntu; here, run: $cmd"; return 1; fi
   case "$(uname -m 2> /dev/null)" in x86_64|amd64|arm64|aarch64) ;; *) echo "chromium: Playwright has no Chromium for $(uname -m 2> /dev/null)"; return 1 ;; esac
-  command -v npx > /dev/null 2>&1 || { echo "chromium: needs node (npx) first; then ade setup --tools"; return 1; }
+  node_ok || { echo "chromium: needs node $NODE_MIN or newer (with npx) first; then ade setup --tools"; return 1; }
   if agent_context; then echo "ade installs nothing from an agent session; run it yourself at a terminal: $cmd"; return 1; fi
   { [ -t 0 ] && : < /dev/tty; } 2> /dev/null || { echo "to install Chromium, run at a terminal: $cmd (or ade setup --tools)"; return 1; }
   tty_confirm "Install Chromium for the agents' browser (about 150 MB)? This runs: $cmd" || { echo "nothing installed (later: ade setup --tools)"; return 1; }
-  # cmd: ade's own words (the pinned package above), split on purpose
-  $cmd && shot_py chromium > /dev/null 2>&1 || { echo "chromium: not installed ($cmd)"; return 1; }
+  # cmd: ade's own words (the pinned package above), split on purpose. From $HOME, never the folder ade was started in:
+  # npm reads that folder's .npmrc (registry=) and node_modules; not a temp folder either (npm looks upward into /tmp).
+  # A relative PLAYWRIGHT_BROWSERS_PATH still means the start folder.
+  ( case "${PLAYWRIGHT_BROWSERS_PATH:-}" in ""|/*|0) ;; *) PLAYWRIGHT_BROWSERS_PATH="$PWD/$PLAYWRIGHT_BROWSERS_PATH"; export PLAYWRIGHT_BROWSERS_PATH ;; esac
+    cd "$HOME" && $cmd && shot_py chromium > /dev/null 2>&1 ) || { echo "chromium: not installed ($cmd)"; return 1; }
   echo "chromium: installed"
+}
+# node 20 or newer, with npx (story A53): the agents' browser runs on it; the pinned Playwright (1.65) needs node 20.
+# On the Mac it is Homebrew's node (pkgs_install). On Linux it is the pinned release from nodejs.org, never apt's
+# (Ubuntu's is 12 or 18, too old; the owner's "A53 b", 2026-12-06): the .tar.gz for this CPU, its sha256 checked
+# against the pin below, unpacked into ~/.local/node. No environment variable changes the pins (tests patch a copy of
+# ade). NODE_VERSION is ade-computer's image/versions.env NODE_VERSION: a change to one changes both
+# (.ade/context/browser-pin.md).
+NODE_MIN=20
+NODE_VERSION="24.22.3"
+NODE_DIST="https://nodejs.org/dist"
+# the sha256s of node-v24.22.3-linux-x64.tar.gz and node-v24.22.3-linux-arm64.tar.gz, from
+# https://nodejs.org/dist/v24.22.3/SHASUMS256.txt (signed by the releaser in SHASUMS256.txt.asc)
+NODE_SHA256_LINUX_X64="061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2"
+NODE_SHA256_LINUX_ARM64="261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8"
+NODE_RC_MARK="# added by ade: node"
+node_ok() {   # npx on PATH, and node NODE_MIN or newer
+  local v; command -v npx > /dev/null 2>&1 || return 1
+  v="$(node -p 'process.versions.node.split(".")[0]' 2> /dev/null < /dev/null)"
+  matches "$v" '^[0-9]+$' && [ "$v" -ge "$NODE_MIN" ]
+}
+# node_path, on every ade run: the node in ~/.local/node (node_install's) comes first on PATH, for ade and what it runs
+# (the hub's scripts), ahead of an older node elsewhere; unlike bun_path, which leaves a bun already on PATH alone
+node_path() {
+  [ -x "$HOME/.local/node/bin/node" ] || return 0
+  case "$PATH" in "$HOME/.local/node/bin:"*) return 0 ;; esac
+  PATH="$HOME/.local/node/bin:$PATH"; export PATH; hash -r
+}
+# node_rc: one marked line in the start file bun_rc picks (rc_file), so a new terminal finds this node first; said
+# first and never added twice
+node_rc() {
+  local f line; f="$(rc_file)"
+  ! grep -qF '.local/node/bin' "$HOME/$f" 2> /dev/null || return 0
+  # shellcheck disable=SC2016  # the line as it goes into the file: the shell that reads it expands it
+  line='export PATH="$HOME/.local/node/bin:$PATH"'"   $NODE_RC_MARK"
+  # shellcheck disable=SC2088  # a literal ~ for the person to read
+  echo "ade adds one line to ~/$f, so a new terminal finds this node first:"; echo "  $line"
+  { { [ ! -s "$HOME/$f" ] || [ -z "$(tail -c 1 "$HOME/$f")" ] || echo; } && printf '%s\n' "$line"; } 2> /dev/null >> "$HOME/$f" ||
+    echo "ade could not write ~/$f; add that line to it yourself"
+}
+# node_place <folder>: the unpacked node becomes ~/.local/node. It is moved beside it first (node.ade-new, the same
+# filesystem), then renamed in; an existing ~/.local/node is moved aside (node.ade-old) and removed only once the new
+# one is in place, so a cut-off run never leaves a half folder at ~/.local/node. 1 = not placed (the old one kept)
+node_place() {
+  local d="$HOME/.local"
+  { mkdir -p "$d" && rm -rf -- "$d/node.ade-new" "$d/node.ade-old" && mv -- "$1" "$d/node.ade-new"; } 2> /dev/null || { rm -rf -- "$d/node.ade-new"; return 1; }
+  if [ -e "$d/node" ] || [ -L "$d/node" ]; then mv -- "$d/node" "$d/node.ade-old" 2> /dev/null || { rm -rf -- "$d/node.ade-new"; return 1; }; fi
+  if ! mv -- "$d/node.ade-new" "$d/node" 2> /dev/null; then
+    { [ ! -e "$d/node.ade-old" ] && [ ! -L "$d/node.ade-old" ]; } || mv -- "$d/node.ade-old" "$d/node"
+    rm -rf -- "$d/node.ade-new"; return 1
+  fi
+  rm -rf -- "$d/node.ade-old"
+}
+# node_install (Linux): the pinned node from nodejs.org, after a yes typed at a terminal, as bun_install asks (never
+# piped, without a terminal, or from an agent session). 0 = installed; 1 = not (said why)
+node_install() {
+  local cpu want tar top tmp why=""
+  if [ "$(uname -s 2> /dev/null)" != Linux ]; then
+    echo "node: ade installs it on macOS (Homebrew) and Linux; get node $NODE_MIN or newer from https://nodejs.org/en/download"; return 1
+  fi
+  case "$(uname -m 2> /dev/null)" in x86_64|amd64) cpu=x64; want="$NODE_SHA256_LINUX_X64" ;; aarch64|arm64) cpu=arm64; want="$NODE_SHA256_LINUX_ARM64" ;;
+    *) echo "node: nodejs.org has no node ade knows for $(uname -m 2> /dev/null); get node $NODE_MIN or newer from https://nodejs.org/en/download"; return 1 ;; esac
+  top="node-v$NODE_VERSION-linux-$cpu"; tar="$top.tar.gz"
+  if agent_context; then echo "ade installs nothing from an agent session; run it yourself at a terminal: ade setup --tools"; return 1; fi
+  { [ -t 0 ] && : < /dev/tty; } 2> /dev/null || { echo "to install node, run at a terminal: ade setup --tools"; return 1; }
+  echo "node $NODE_VERSION: ade downloads $tar (about 55 MB) from nodejs.org,"
+  # shellcheck disable=SC2088  # a literal ~ for the person to read
+  echo "checks its pinned sha256 and puts it in ~/.local/node. apt is not used, and no script is run."
+  # shellcheck disable=SC2088
+  { [ ! -e "$HOME/.local/node" ] && [ ! -L "$HOME/.local/node" ]; } || echo "The node now in ~/.local/node is replaced."
+  tty_confirm "Install node now?" || { echo "nothing installed (later: ade setup --tools)"; return 1; }
+  echo "downloading node $NODE_VERSION from nodejs.org"
+  tmp="$(mk_tmp)" || { echo "node: ade could not make a temp folder for the download; nothing installed"; return 1; }
+  if ! bun_get "$NODE_DIST/v$NODE_VERSION/$tar" "$tmp/node.tar.gz"; then
+    why="the download of $tar did not finish ($(plain "$(tail -1 "$tmp/node.tar.gz.err" 2> /dev/null)"))"
+  elif [ "$(sha256_of "$tmp/node.tar.gz" 2> /dev/null)" != "$want" ]; then why="$tar does not match its pinned sha256"
+  elif ! { mkdir "$tmp/u" && tar -xzf "$tmp/node.tar.gz" -C "$tmp/u" --no-same-owner; } < /dev/null > /dev/null 2>&1; then why="$tar could not be unpacked"
+  elif ! [ -x "$tmp/u/$top/bin/node" ] || ! [ -x "$tmp/u/$top/bin/npx" ]; then why="$tar has no bin/node or bin/npx"
+  elif [ "$("$tmp/u/$top/bin/node" --version 2> /dev/null < /dev/null)" != "v$NODE_VERSION" ]; then why="node $NODE_VERSION does not run on this computer"
+  elif ! node_place "$tmp/u/$top"; then why="ade could not write ~/.local/node"
+  fi
+  rm_tmp "$tmp"
+  [ -z "$why" ] || { echo "node: $why; nothing installed"; return 1; }
+  node_path; node_rc
+  echo "installed: node $NODE_VERSION in ~/.local/node"
+  echo "Open a new terminal, and restart ade ui if it is running, so they find this node."
 }
 pkgs_install() {   # <tool>...: one question at a terminal, then brew install or apt-get install -y; 1 = not installed
   local m="" t p pkgs="" cmd pre rc tmp; TOOLS_WHY=""
@@ -5104,11 +5194,12 @@ with z.open(i) as src, open(sys.argv[3], "wb") as dst:
 PY
 }
 # bun_rc: ~/.bun/bin is not on PATH: this ade's own PATH (and so what it runs), and one marked line in the person's
-# shell start file (~/.zshrc for zsh, ~/.bashrc for bash, ~/.profile otherwise), said first and never added twice
+# shell start file (rc_file: ~/.zshrc for zsh, ~/.bashrc for bash, ~/.profile otherwise), said first, never added twice
+rc_file() { case "${SHELL:-}" in */zsh) echo .zshrc ;; */bash) echo .bashrc ;; *) echo .profile ;; esac; }
 bun_rc() {
   local f line
   case ":$PATH:" in *":$HOME/.bun/bin:"*) [ "$BUN_PATH_ADDED" = 1 ] || return 0 ;; *) PATH="$HOME/.bun/bin:$PATH"; export PATH; hash -r ;; esac
-  case "${SHELL:-}" in */zsh) f=.zshrc ;; */bash) f=.bashrc ;; *) f=.profile ;; esac
+  f="$(rc_file)"
   ! grep -qF '.bun/bin' "$HOME/$f" 2> /dev/null && ! grep -qF 'BUN_INSTALL' "$HOME/$f" 2> /dev/null || return 0
   # shellcheck disable=SC2016  # the line as it goes into the file: the shell that reads it expands it
   line='export PATH="$HOME/.bun/bin:$PATH"'"   $BUN_RC_MARK"
@@ -8896,7 +8987,7 @@ cmd_version() {
 }
 
 file_urls_ok && echo "ade: test mode (ADE_TEST_SUITE and ADE_TEST_ALLOW_FILE_URLS): file:// URLs are allowed; for the test suite only" >&2
-bun_path
+bun_path; node_path
 style_init   # story U10: plain, mono or color, decided once
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 # A29: help before any other check runs (no hub lookup, git check or update check), and an unknown command in one line

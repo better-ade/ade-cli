@@ -3,6 +3,10 @@
 Status: **Approved (2026-12-06)** by the owner: "when ade is setup, install chromium by default", then "browser needs
 to check OS first", then, shown this story, "ok please fix ade setup chromium".
 
+Fix round (2026-12-06): the review found that Ubuntu's own node is too old for the pinned Playwright. The owner chose
+option B, node from nodejs.org on Linux: "A53 b" (2026-12-06). Default 2, AC7 and the change's section 5 say how;
+AC9 and AC10 are new.
+
 Risk: **high** (it installs programs). Review: the build's thorough review plus one adversarial pass, on the stronger
 model; at most one fix round. Verification: `bash tests/run.sh`, run by the reviewer.
 
@@ -14,8 +18,11 @@ model; at most one fix round. Verification: `bash tests/run.sh`, run by the revi
 ## Defaults (coordinator)
 1. **Chromium becomes a required tool**, installed in `ade setup`'s first step with the other required tools. It is
    no longer an extra you have to ask for. It still asks for a yes at the terminal, like bun does, and states the size.
-2. **`node` (node and npx) becomes a required tool.** npx fetches the pinned Playwright MCP, which installs Chromium
-   and later drives it. node comes from brew `node` or apt `nodejs npm`, the packages `bin/server` already uses.
+2. **`node` 20 or newer, with npx, becomes a required tool.** npx fetches the pinned Playwright MCP, which installs
+   Chromium and later drives it, and the pinned Playwright (1.65) needs node 20: on an older one it stops ("Playwright
+   requires Node.js 20 or higher"). On the Mac, node comes from brew `node`. On Linux it is node 24.22.3 from
+   nodejs.org, the same as ade-computer's `image/versions.env:17`, its sha256 pinned in `ade`, unpacked into
+   `~/.local/node`; never apt's (12 on Ubuntu 22.04, 18 on 24.04). The owner: "A53 b" (2026-12-06).
 3. **The pin is `@playwright/mcp@0.0.84`.** The hub's `browser_mcp_pkg` and ade-computer's `PLAYWRIGHT_MCP_VERSION`
    use the same pin, so Chromium is the build the MCP expects.
 4. **The OS check comes first.**
@@ -59,6 +66,7 @@ tool_pkg() { case "$1:$2" in brew:python3) echo python ;; brew:code) echo visual
 -tool_pkg() { case "$1:$2" in brew:python3) echo python ;; ... apt:yazi|apt:glow|apt:code) ;; *) echo "$2" ;; esac; }
 +tool_pkg() { case "$1:$2" in brew:python3) echo python ;; ... apt:node) echo "nodejs npm" ;; apt:yazi|apt:glow|apt:code) ;; *) echo "$2" ;; esac; }
 ```
+Fix round: section 5 replaces the `node` lines above (`node_ok`; `apt:node` gives no package).
 
 ### 2. Chromium installs on its own, after the packages, like bun
 `ade:4983-4989`
@@ -129,10 +137,34 @@ NO_CHROMIUM = ("Playwright's Chromium is not installed, so there is no browser t
 - README: in the setup section, list node and Chromium with the required tools.
 - `.ade/context/`: one line saying that the pin matches the hub's `browser_mcp_pkg` and ade-computer's
   `PLAYWRIGHT_MCP_VERSION`, and that a change to one changes all three.
+- `.ade/context/`: one more line: the node version matches ade-computer's `image/versions.env`, and a change to one
+  changes both.
+
+### 5. node on Linux from nodejs.org (fix round, the owner's "A53 b")
+- `NODE_MIN=20` and `node_ok` (npx there and `node -p` gives a major version of 20 or more). `tool_present node` and
+  `chromium_install` use it: "chromium: needs node 20 or newer (with npx) first; then ade setup --tools".
+- `NODE_VERSION="24.22.3"`, and the sha256s of `node-v24.22.3-linux-x64.tar.gz` and `-linux-arm64.tar.gz` pinned in
+  `ade` (`NODE_SHA256_LINUX_X64`, `NODE_SHA256_LINUX_ARM64`) from nodejs.org's `SHASUMS256.txt`. No environment
+  variable overrides them; the tests patch a copy of `ade`.
+- `node_install` (Linux only): the CPU names x86_64/amd64 → x64, aarch64/arm64 → arm64; any other CPU installs nothing
+  and names https://nodejs.org/en/download. It asks first as `bun_install` does, with the size; downloads with
+  `bun_get` (https only; `file://` only in the test suite), checks the sha256, unpacks the `.tar.gz` in a temp folder
+  and renames it into `~/.local/node`. An existing `~/.local/node` is moved aside first and removed only after the new
+  one is in place, so a cut-off run never leaves a half folder there. Then `node_path`, and `node_rc` writes
+  `export PATH="$HOME/.local/node/bin:$PATH"   # added by ade: node` once, to the start file `bun_rc` picks; it says to
+  open a new terminal and to restart `ade ui` if it is running.
+- `node_path` runs beside `bun_path` on every ade run: unlike `bun_path`, it puts `~/.local/node/bin` first whenever
+  its node is there, so it wins over an older `/usr/bin/node`.
+- `tool_pkg`: `apt:node` gives no package; `brew:node` stays. `tools_install`: the packages, bun, node (Linux), then
+  Chromium.
+- The review's other finding (M2): npx runs from `$HOME` in a subshell, never the folder `ade setup` was started in
+  (npm reads that folder's `.npmrc` and `node_modules`); a relative `PLAYWRIGHT_BROWSERS_PATH` still means the start
+  folder.
 
 ## Acceptance criteria (`tests/test_setup.sh`; `uname`, `npx` and `apt-get` stubbed in fakebin)
 1. **chromium_mac**: with `uname` reporting Darwin and a yes, npx runs `@playwright/mcp@0.0.84 install-browser chromium`
-   without `--with-deps`.
+   without `--with-deps`. Also **chromium_install_fails**: a failed npx, or one that leaves no Chromium where ade looks,
+   says `chromium: not installed` and exits 1; and **readme_pin**: the README names the pins in `ade`.
 2. **chromium_ubuntu**: on Linux with apt-get, npx runs `install-browser --with-deps chromium`.
 3. **chromium_other_os**: on another OS (a stubbed `FreeBSD`, or Linux without apt-get), npx does not run. The output
    gives the command and the exit is 1.
@@ -140,9 +172,16 @@ NO_CHROMIUM = ("Playwright's Chromium is not installed, so there is no browser t
 5. **chromium_present**: when Playwright's Chromium is already in `PLAYWRIGHT_BROWSERS_PATH`, ade asks nothing and
    downloads nothing; `ade doctor` prints `chromium installed`.
 6. **chromium_no**: a "no", no terminal, or an agent session each install nothing.
-7. **node_required**: when node is missing, `ade doctor` lists node and Chromium as missing and required. apt installs
-   `nodejs npm`; brew installs `node`.
+7. **node_required**, **node_too_old**: node missing, node without npx, or a node older than 20 counts as missing;
+   `ade doctor` lists node and Chromium as missing and required. brew installs `node`; on Linux, ade installs the
+   pinned tarball and apt installs no `nodejs`. npx does not run until node is new enough.
 8. **chromium_after_node**: in one `ade setup --tools` run, node is installed before Chromium.
+9. **node_from_nodejs_org**: on Linux, node comes from the pinned tarball, downloaded through `file://` in the tests.
+   A wrong sha256 installs nothing and says so; an unknown CPU installs nothing and names nodejs.org; a cut-off unpack
+   leaves no half folder at `~/.local/node`; the start-file line is written once; `node_path` puts `~/.local/node/bin`
+   first on every ade run.
+10. **chromium_not_from_cwd**: npx runs from `$HOME`, never the folder `ade setup` was started in; a relative
+    `PLAYWRIGHT_BROWSERS_PATH` still means that folder.
 
 ## Out of scope
 - The hub (ade-brain). `browser_chromium` (`bin/lib.sh:910-915`) looks only for Linux builds, so `bin/browser status`
@@ -154,4 +193,5 @@ NO_CHROMIUM = ("Playwright's Chromium is not installed, so there is no browser t
   +  for c in "$b"/chromium-*/chrome-linux*/chrome "$b"/chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium; do [ -x "$c" ] && { echo "$c"; return 0; }; done
   ```
 - `install.sh`, `bin/server install` and the ADE Computer image, which already install Chromium.
+- The hub's `bin/server install` has the same old-node gap (apt `nodejs`, then the same npx): an ade-brain story.
 - Windows.
