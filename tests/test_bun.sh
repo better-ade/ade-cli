@@ -10,7 +10,7 @@ farm() {   # $T/sys: the system's commands without the ones faked here
   python3 - "$T/sys" "$(command -v python3)" "$(command -v git)" <<'PY'
 import os, sys
 d = sys.argv[1]; os.makedirs(d, exist_ok=True)
-skip = set("code bun curl wget sysctl gitleaks claude gh brew apt-get apt sudo uname open xdg-open tmux yazi bat batcat glow pdftotext pdftoppm "
+skip = set("code bun node npx curl wget sysctl gitleaks claude gh brew apt-get apt sudo uname open xdg-open tmux yazi bat batcat glow pdftotext pdftoppm "
            "chafa security pass gpg pbcopy xclip xsel wl-copy".split())
 for name, target in (("python3", sys.argv[2]), ("git", sys.argv[3])):
     os.symlink(target, os.path.join(d, name))
@@ -34,7 +34,7 @@ world() {
   printf '#!/bin/bash\necho "hub doctor bun=$(command -v bun)"\n' > "$H/bin/doctor"; printf '#!/bin/bash\nexit 0\n' > "$H/bin/keys"
   printf '#!/bin/bash\necho "brew $*" >> "$CALLS"\n' > "$F/brew"; printf '#!/bin/bash\n[ "$1" != api ] || echo tester\n' > "$F/gh"
   local c; for c in claude tmux gitleaks yazi bat glow pdftotext pdftoppm chafa code; do printf '#!/bin/bash\nexit 0\n' > "$F/$c"; done
-  chmod +x "$F"/* "$H/bin/"*; bun_fakes
+  chmod +x "$F"/* "$H/bin/"*; bun_fakes; browser_fakes   # A53: node and Chromium there
 }
 # talk <keys> [args]: ade on an 80-column terminal, typed as a person types: each line of <keys> is sent when ade waits
 # at a prompt; a line "!<command>" is what the person does elsewhere before pressing Enter; then end of input

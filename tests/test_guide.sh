@@ -9,7 +9,7 @@ farm() {   # $T/sys: the system's commands without the ones faked here; this tes
   python3 - "$T/sys" "$(command -v python3)" "$(command -v git)" <<'PY'
 import os, sys
 d = sys.argv[1]; os.makedirs(d, exist_ok=True)
-skip = set("bun gitleaks claude gh brew apt-get apt sudo uname open xdg-open tmux yazi bat batcat glow pdftotext pdftoppm chafa code "
+skip = set("bun node npx gitleaks claude gh brew apt-get apt sudo uname open xdg-open tmux yazi bat batcat glow pdftotext pdftoppm chafa code "
            "security pass gpg pbcopy xclip xsel wl-copy".split())
 for name, target in (("python3", sys.argv[2]), ("git", sys.argv[3])):
     os.symlink(target, os.path.join(d, name))
@@ -61,7 +61,7 @@ STUB
   printf '#!/bin/bash\n. "$FT/fails.sh"; echo "brew $*" >> "$CALLS"; fails brew.fail && exit 1\n[ "$1 $2" = "install gh" ] && cp "$FT/gh.real" "$FT/fakebin/gh"\n[ "$1 $2" = "install gitleaks" ] && cp "$FT/fakebin/tmux" "$FT/fakebin/gitleaks"\nexit 0\n' > "$F/brew"
   printf '#!/bin/bash\nif [ $# -eq 0 ] || [ "$1" = -s ]; then echo Darwin; else exec "%s" "$@"; fi\n' "$(command -v uname)" > "$F/uname"
   local c; for c in tmux yazi bat glow pdftotext pdftoppm chafa code gitleaks bun; do printf '#!/bin/bash\nexit 0\n' > "$F/$c"; done   # the other tools: there
-  chmod +x "$F"/*; cp "$F/gh" "$T/gh.real"; cp "$F/claude" "$T/claude.fake"
+  chmod +x "$F"/*; cp "$F/gh" "$T/gh.real"; cp "$F/claude" "$T/claude.fake"; browser_fakes   # A53: node and Chromium there
   make_template; export ADE_HUB_TEMPLATE_URL="$T/template"; unset DISPLAY ADE_COMPUTER_MARKER
   export ADE_SKILLS_REPO="$T/no-ade-skills"   # A23: the tools step's recipes are never fetched from the network here
   mkdir -p "$T/cwd"; : > "$T/cwd/notes.txt"   # A50: a folder with a file (an empty one is asked whether it becomes the hub)
