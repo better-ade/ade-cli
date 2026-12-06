@@ -12,7 +12,7 @@ farm() {   # $T/sys: the system's commands without the ones faked here
   python3 - "$T/sys" "$(command -v python3)" "$(command -v git)" <<'PY'
 import os, sys
 d = sys.argv[1]; os.makedirs(d, exist_ok=True)
-skip = set("code bun curl wget sysctl gitleaks claude gh brew apt-get apt sudo uname open xdg-open tmux yazi bat batcat glow pdftotext pdftoppm chafa "
+skip = set("code bun node npx curl wget sysctl gitleaks claude gh brew apt-get apt sudo uname open xdg-open tmux yazi bat batcat glow pdftotext pdftoppm chafa "
            "security pass gpg pbcopy xclip xsel wl-copy".split())
 for name, target in (("python3", sys.argv[2]), ("git", sys.argv[3])):
     os.symlink(target, os.path.join(d, name))
@@ -95,7 +95,7 @@ echo "==> Pouring ${*: -1}"
 STUB
   printf '#!/bin/bash\nif [ $# -eq 0 ] || [ "$1" = -s ]; then echo "${FAKE_OS:-Darwin}"; else exec "%s" "$@"; fi\n' "$(command -v uname)" > "$F/uname"
   local c; for c in bun tmux gh gitleaks yazi bat glow pdftotext pdftoppm chafa code; do printf '#!/bin/bash\nexit 0\n' > "$F/$c"; done
-  chmod +x "$F"/* "$H/bin/"*; bun_fakes
+  chmod +x "$F"/* "$H/bin/"*; bun_fakes; browser_fakes   # A53: node and Chromium there
 }
 plugin_there() { mkdir -p "$HOME/.claude/plugins"; echo '{"plugins": {"telegram@claude-plugins-official": [{"scope": "user", "version": "0.0.6"}]}}' > "$HOME/.claude/plugins/installed_plugins.json"; }
 token_there() { echo "telegram=$TOKEN" > "$T/keystore"; }

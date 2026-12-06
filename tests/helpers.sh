@@ -125,6 +125,14 @@ sys.stdout.write(out.decode("utf-8", "replace").replace("\r", ""))
 _, st = os.waitpid(pid, 0)
 sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 1)' "$@"
 }
+# browser_fakes (after the test made $F; story A53): the agents' browser already there, so ade setup has nothing to
+# install for it: node and npx in $F (npx only logs "npx <args>" to $CALLS and fails, so no test reaches a real one)
+# and a fake Playwright Chromium in PLAYWRIGHT_BROWSERS_PATH ($T/pw)
+browser_fakes() {
+  local c="$T/pw/chromium-1/chrome-linux"; export PLAYWRIGHT_BROWSERS_PATH="$T/pw"; mkdir -p "$c"; printf '#!/bin/bash\n' > "$c/chrome"
+  printf '#!/bin/bash\nexit 0\n' > "$F/node"; printf '#!/bin/bash\necho "npx $*" >> "${CALLS:-/dev/null}"; exit 1\n' > "$F/npx"
+  chmod +x "$c/chrome" "$F/node" "$F/npx"
+}
 # bun_fakes (after the test made $F): a fake bun release in $T/bunrel: the four zips, each holding bun-<os>-<cpu>/bun (a
 # script that names its zip and prints the version ade pins), and their SHASUMS256.txt. In $F: a curl that serves that
 # folder (it logs "curl <url>" to $CALLS and fails once per line of $T/curl.fail), a uname (FAKE_OS, FAKE_CPU) and a

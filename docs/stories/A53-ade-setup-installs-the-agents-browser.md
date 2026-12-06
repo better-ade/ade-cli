@@ -1,0 +1,157 @@
+# A53: `ade setup` installs the agents' browser (Chromium), after checking the OS
+
+Status: **Approved (2026-12-06)** by the owner: "when ade is setup, install chromium by default", then "browser needs
+to check OS first", then, shown this story, "ok please fix ade setup chromium".
+
+Risk: **high** (it installs programs). Review: the build's thorough review plus one adversarial pass, on the stronger
+model; at most one fix round. Verification: `bash tests/run.sh`, run by the reviewer.
+
+## Today
+- The hub's server install (`bin/server install`) and the ADE Computer image already put Chromium in.
+- `ade setup` on a laptop or desktop does not. `ade doctor` lists Chromium as an extra, with a command to run by hand.
+- Without Chromium, the agents' browser (the Playwright MCP) and `ade shot url` don't work.
+
+## Defaults (coordinator)
+1. **Chromium becomes a required tool**, installed in `ade setup`'s first step with the other required tools. It is
+   no longer an extra you have to ask for. It still asks for a yes at the terminal, like bun does, and states the size.
+2. **`node` (node and npx) becomes a required tool.** npx fetches the pinned Playwright MCP, which installs Chromium
+   and later drives it. node comes from brew `node` or apt `nodejs npm`, the packages `bin/server` already uses.
+3. **The pin is `@playwright/mcp@0.0.84`.** The hub's `browser_mcp_pkg` and ade-computer's `PLAYWRIGHT_MCP_VERSION`
+   use the same pin, so Chromium is the build the MCP expects.
+4. **The OS check comes first.**
+
+   | System | What ade does |
+   |---|---|
+   | macOS | `install-browser chromium`. macOS needs no extra system libraries. |
+   | Linux with apt (Ubuntu) | `install-browser --with-deps chromium`. Playwright runs `sudo apt-get` for the libraries. |
+   | Anything else | Installs nothing and prints the command to run. |
+   | A machine Playwright has no Chromium for (not x86_64 or arm64) | Installs nothing and says so. |
+   | Chromium already present (an ADE Computer: `/opt/ms-playwright`) | Says "installed" and downloads nothing. |
+   | An agent session | Installs nothing, the same as the other tools. |
+
+## The change (ade)
+### 1. Two required tools
+`ade:4938-4941`
+```
+REQUIRED_TOOLS="git python3 curl tmux gh gitleaks bun"   # curl before bun: bun_fetch downloads with it (A22)
+EXTRA_TOOLS="yazi bat glow poppler chafa code"
+tool_bin() { local c; for c in "$1" $([ "$1" = bat ] && echo batcat); do command -v "$c" 2> /dev/null && return 0; done; return 1; }   # Ubuntu names bat batcat
+tool_present() { case "$1" in poppler) command -v pdftotext && command -v pdftoppm ;; *) tool_bin "$1" ;; esac > /dev/null 2>&1; }
+```
+```diff
+-REQUIRED_TOOLS="git python3 curl tmux gh gitleaks bun"   # curl before bun: bun_fetch downloads with it (A22)
++REQUIRED_TOOLS="git python3 curl tmux gh gitleaks bun node chromium"   # curl before bun (A22); node before chromium (A53)
+ EXTRA_TOOLS="yazi bat glow poppler chafa code"
+ tool_bin() { ... }
+-tool_present() { case "$1" in poppler) command -v pdftotext && command -v pdftoppm ;; *) tool_bin "$1" ;; esac > /dev/null 2>&1; }
++tool_present() { case "$1" in poppler) command -v pdftotext && command -v pdftoppm ;; node) command -v node && command -v npx ;;
++  chromium) shot_py chromium ;; *) tool_bin "$1" ;; esac > /dev/null 2>&1; }
+```
+`ade:4948` and `ade:4954`
+```
+    gitleaks) echo "required: the hub's secret scan before each save" ;; bun) echo "required: the Telegram plugin runs on it" ;;
+tool_pkg() { case "$1:$2" in brew:python3) echo python ;; brew:code) echo visual-studio-code ;; apt:poppler) echo poppler-utils ;; apt:yazi|apt:glow|apt:code) ;; *) echo "$2" ;; esac; }   # <brew|apt> <tool>
+```
+```diff
+     gitleaks) echo "required: the hub's secret scan before each save" ;; bun) echo "required: the Telegram plugin runs on it" ;;
++    node) echo "required: the agents' browser runs on it (npx, the Playwright MCP)" ;;
++    chromium) echo "required: the agents' browser and ade shot (Playwright's Chromium)" ;;
+-tool_pkg() { case "$1:$2" in brew:python3) echo python ;; ... apt:yazi|apt:glow|apt:code) ;; *) echo "$2" ;; esac; }
++tool_pkg() { case "$1:$2" in brew:python3) echo python ;; ... apt:node) echo "nodejs npm" ;; apt:yazi|apt:glow|apt:code) ;; *) echo "$2" ;; esac; }
+```
+
+### 2. Chromium installs on its own, after the packages, like bun
+`ade:4983-4989`
+```
+tools_install() {   # <tool>...: the packages (pkgs_install), then bun from its release (bun_install); 1 = one is not installed
+  local t bun=0 rc=0 others=(); TOOLS_WHY=""
+  for t in "$@"; do if [ "$t" = bun ]; then bun=1; else others+=("$t"); fi; done
+  [ "${#others[@]}" = 0 ] || pkgs_install "${others[@]}" || rc=1
+  [ "$bun" = 0 ] || bun_install || rc=1
+  return "$rc"
+}
+```
+```diff
+-tools_install() {   # <tool>...: the packages (pkgs_install), then bun from its release (bun_install); 1 = one is not installed
+-  local t bun=0 rc=0 others=(); TOOLS_WHY=""
+-  for t in "$@"; do if [ "$t" = bun ]; then bun=1; else others+=("$t"); fi; done
++tools_install() {   # <tool>...: the packages (pkgs_install), bun (bun_install), then Chromium (chromium_install); 1 = one is not installed
++  local t bun=0 chr=0 rc=0 others=(); TOOLS_WHY=""
++  for t in "$@"; do case "$t" in bun) bun=1 ;; chromium) chr=1 ;; *) others+=("$t") ;; esac; done
+   [ "${#others[@]}" = 0 ] || pkgs_install "${others[@]}" || rc=1
+   [ "$bun" = 0 ] || bun_install || rc=1
++  [ "$chr" = 0 ] || chromium_install || rc=1
+   return "$rc"
+ }
++# the agents' browser (story A53): Playwright's Chromium from the pinned Playwright MCP, the same pin as the hub's
++# browser_mcp_pkg and ade-computer's PLAYWRIGHT_MCP_VERSION; the OS decides how, and anything else installs nothing
++BROWSER_MCP_PKG="@playwright/mcp@0.0.84"
++chromium_install() {   # 1 = not installed
++  local cmd="npx -y $BROWSER_MCP_PKG install-browser chromium"
++  if on_macos; then :
++  elif [ "$(uname 2> /dev/null)" = Linux ] && command -v apt-get > /dev/null 2>&1; then cmd="npx -y $BROWSER_MCP_PKG install-browser --with-deps chromium"
++  else echo "chromium: ade installs it on macOS and Ubuntu; here, run: $cmd"; return 1; fi
++  case "$(uname -m 2> /dev/null)" in x86_64|amd64|arm64|aarch64) ;; *) echo "chromium: Playwright has no Chromium for $(uname -m)"; return 1 ;; esac
++  command -v npx > /dev/null 2>&1 || { echo "chromium: needs node (npx) first; then ade setup --tools"; return 1; }
++  if agent_context; then echo "ade installs nothing from an agent session; run it yourself at a terminal: $cmd"; return 1; fi
++  [ -t 0 ] || { echo "to install Chromium, run at a terminal: $cmd (or ade setup --tools)"; return 1; }
++  tty_confirm "Install Chromium for the agents' browser (about 150 MB)? This runs: $cmd" || { echo "nothing installed (later: ade setup --tools)"; return 1; }
++  $cmd && shot_py chromium > /dev/null 2>&1 || { echo "chromium: not installed ($cmd)"; return 1; }
++  echo "chromium: installed"
++}
+```
+
+### 3. `ade doctor` and `ade shot` stop calling it an extra
+`ade:4963-4965`
+```
+  # Playwright's Chromium (ade shot): the hub's browser, found where the hub finds it; ade setup --tools does not install it
+  if shot_py chromium > /dev/null 2>&1; then printf '  %-8s installed\n' chromium
+  else printf '  %-8s missing (%s)\n' chromium "extra: ade shot url and ade shot agent; npx -y @playwright/mcp install-browser chromium"; fi
+```
+```diff
+-  # Playwright's Chromium (ade shot): the hub's browser, found where the hub finds it; ade setup --tools does not install it
+-  if shot_py chromium > /dev/null 2>&1; then printf '  %-8s installed\n' chromium
+-  else printf '  %-8s missing (%s)\n' chromium "extra: ade shot url and ade shot agent; npx -y @playwright/mcp install-browser chromium"; fi
+```
+(The loop above it now prints Chromium's line, because Chromium is in `REQUIRED_TOOLS`.)
+
+`ade:8339-8340`
+```
+NO_CHROMIUM = ("Playwright's Chromium is not installed, so there is no browser to take this shot with; get it with: "
+               "npx -y @playwright/mcp install-browser chromium (on a server, the hub's bin/server install does it)")
+```
+```diff
+-               "npx -y @playwright/mcp install-browser chromium (on a server, the hub's bin/server install does it)")
++               "ade setup --tools (on a server, the hub's bin/server install does it)")
+```
+
+### 4. Docs
+- README: in the setup section, list node and Chromium with the required tools.
+- `.ade/context/`: one line saying that the pin matches the hub's `browser_mcp_pkg` and ade-computer's
+  `PLAYWRIGHT_MCP_VERSION`, and that a change to one changes all three.
+
+## Acceptance criteria (`tests/test_setup.sh`; `uname`, `npx` and `apt-get` stubbed in fakebin)
+1. **chromium_mac**: with `uname` reporting Darwin and a yes, npx runs `@playwright/mcp@0.0.84 install-browser chromium`
+   without `--with-deps`.
+2. **chromium_ubuntu**: on Linux with apt-get, npx runs `install-browser --with-deps chromium`.
+3. **chromium_other_os**: on another OS (a stubbed `FreeBSD`, or Linux without apt-get), npx does not run. The output
+   gives the command and the exit is 1.
+4. **chromium_arch**: for a `uname -m` of `riscv64`, npx does not run.
+5. **chromium_present**: when Playwright's Chromium is already in `PLAYWRIGHT_BROWSERS_PATH`, ade asks nothing and
+   downloads nothing; `ade doctor` prints `chromium installed`.
+6. **chromium_no**: a "no", no terminal, or an agent session each install nothing.
+7. **node_required**: when node is missing, `ade doctor` lists node and Chromium as missing and required. apt installs
+   `nodejs npm`; brew installs `node`.
+8. **chromium_after_node**: in one `ade setup --tools` run, node is installed before Chromium.
+
+## Out of scope
+- The hub (ade-brain). `browser_chromium` (`bin/lib.sh:910-915`) looks only for Linux builds, so `bin/browser status`
+  on a Mac reports Chromium missing after this installs it. It is a separate small story, **BW1**, sketched below and
+  not built here:
+  ```diff
+  -  local c; for c in "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"/chromium-*/chrome-linux*/chrome; do [ -x "$c" ] && { echo "$c"; return 0; }; done
+  +  local c b="${PLAYWRIGHT_BROWSERS_PATH:-}"; [ -n "$b" ] || case "$(uname)" in Darwin) b="$HOME/Library/Caches/ms-playwright" ;; *) b="$HOME/.cache/ms-playwright" ;; esac
+  +  for c in "$b"/chromium-*/chrome-linux*/chrome "$b"/chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium; do [ -x "$c" ] && { echo "$c"; return 0; }; done
+  ```
+- `install.sh`, `bin/server install` and the ADE Computer image, which already install Chromium.
+- Windows.

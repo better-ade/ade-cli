@@ -74,8 +74,9 @@ wget -qO- https://raw.githubusercontent.com/better-ade/ade-cli/main/install.sh |
 ```
 
 The installer names anything it still lacks in one line and, after your yes at the terminal, installs it with
-`sudo apt-get update && sudo apt-get install -y`. `ade setup` does the same for the rest (`tmux`, `gh`, `gitleaks`),
-downloads `bun` itself, and asks for your git name and email when git has none yet.
+`sudo apt-get update && sudo apt-get install -y`. `ade setup` does the same for the rest (`tmux`, `gh`, `gitleaks`,
+`node`), downloads `bun` itself, installs Chromium for the agents' browser, and asks for your git name and email when
+git has none yet.
 
 ## Quick start
 
@@ -158,15 +159,22 @@ by name), 6. your first project (the guided session), 7. Telegram (optional); a 
 chart shows the provider and Telegram steps. `ade setup` with no flags refuses inside an agent session (a person
 answers it); `--check`, `--test`, `--top`, `--telegram` and `--tools` keep their own rules.
 
-Before step 1, `ade setup` offers the programs it needs that are missing (git, python3, tmux, gh, gitleaks, bun), then
-the viewer extras, each after a yes. bun, which the Telegram plugin runs on, needs neither Homebrew nor the Xcode
-Command Line Tools: `ade` downloads the pinned release (bun 1.4.4) for your OS and CPU from
+Before step 1, `ade setup` offers the programs it needs that are missing (git, python3, tmux, gh, gitleaks, bun, node,
+Chromium), then the viewer extras, each after a yes. bun, which the Telegram plugin runs on, needs neither Homebrew
+nor the Xcode Command Line Tools: `ade` downloads the pinned release (bun 1.4.4) for your OS and CPU from
 [bun's GitHub releases](https://github.com/oven-sh/bun/releases), checks the zip's sha256 against the release's
 `SHASUMS256.txt`, and puts the one program in it at `~/.bun/bin/bun`; a mismatch installs nothing. If `~/.bun/bin` is
 not on your PATH it says so and adds one marked line to `~/.zshrc` (zsh), `~/.bashrc` (bash) or `~/.profile`, once;
 `ade` and the hub commands it runs find bun there in the same session. A bun you already have (Homebrew's, or one in
 `~/.bun/bin`) is left alone. A failure (download, sha256, unpacking, a CPU bun has no build for) is one plain line,
 then: try again, show the manual steps, stop.
+
+Chromium is the agents' browser (the Playwright MCP) and the browser of `ade shot url`. It is required
+([A53](docs/stories/A53-ade-setup-installs-the-agents-browser.md)): after node, and after its own yes (about 150 MB),
+`ade` runs the pinned Playwright MCP, `npx -y @playwright/mcp@0.0.84 install-browser chromium`; on Ubuntu with
+`--with-deps`, which runs `sudo apt-get` for its libraries. On another OS, or a CPU Playwright has no Chromium for, it
+installs nothing and prints the command. A Chromium already there (the ADE Computer's) is left alone. The pin is the
+hub's `browser_mcp_pkg` and the ADE Computer's `PLAYWRIGHT_MCP_VERSION` too.
 
 When a step fails (a live test, an install, a sign-in, `gh repo create`, the hub's `bin/init`, the guided session,
 Telegram, a key that was not stored) the guide says what went wrong in one plain line, says where the details are,
@@ -362,7 +370,7 @@ The ADE method wants evidence for work that has no test to show: `ade shot` reco
 
 | Command | What it captures |
 |---|---|
-| `ade shot url <address> [--full-page] [--width W]` | A page, through the headless Chromium the hub already has (Playwright's; `ade` downloads nothing and says how to get it when it is missing). `http`, `https` and `file` addresses only; a file only inside the project |
+| `ade shot url <address> [--full-page] [--width W]` | A page, through Playwright's headless Chromium (`ade setup` installs it; `ade shot` downloads nothing and says how to get it when it is missing). `http`, `https` and `file` addresses only; a file only inside the project |
 | `ade shot screen` | Everything on your screen, including other apps (macOS: `screencapture -x`; Linux and the ADE Computer: the X display). It asks first at a terminal. An agent can run it only with `--yes-screen` and only where its session asks you before this command: your Allow at that prompt is the approval |
 | `ade shot agent <name>` | A focus agent's tab in `ade ui`, as a picture of its text, with keys and tokens hidden first |
 
@@ -435,7 +443,7 @@ Nothing is Done because an agent says so. The verification command, agreed in th
 | `ade files [<folder>]` | A directory explorer over the hub and its projects: name search (`/`), live preview, `o` open in the default app, `f` reveal in Finder (or the Linux file manager), `y` copy the path; a built-in browser (bash + python3), read-only and held to the hub's folders; `ADE_FILES=yazi` uses yazi instead, which yazi is neither read-only nor held to the hub and its projects (it deletes, renames, moves, runs commands and walks anywhere without asking) | **built** (A15) |
 | `ade view <path[:line[:col]]>` | Code at the line (`bat`, else `less -N`), Markdown (`glow`, else plain), images (chafa or the terminal's protocol on iTerm2, WezTerm, kitty, Ghostty; else its size), PDFs (page images on a graphics terminal, else `pdftotext` text; `n`/`p` page, `g` go to, `/` search); `o`, `f`, `y`, `c`; `--code` and `ADE_VIEWER=code` open Visual Studio Code | **built** (A15) |
 | `ade shot url <address>` · `ade shot screen` · `ade shot agent <name>` | Screenshots as proof ([A20](docs/stories/A20-screenshots.md)): a page through the hub's headless Chromium (`--full-page`, `--width W`; http, https, or a file inside the project), the whole screen (asks first; `--yes-screen`), or an agent's tab in `ade ui` with keys hidden. Saved as `.ade/evidence/<date>/<time>-<name>.png` with a `.txt` beside it; `--name N`; `--tg [caption]` sends it to you on Telegram when the bot is locked to you | **built** (A20) |
-| `ade setup --tools [required\|extras]` | Install what is missing (git, python3, tmux, gh, gitleaks; the viewer extras yazi, bat, glow, poppler, chafa and Visual Studio Code) with Homebrew or apt, after one yes at a terminal; bun from its own pinned release (sha256 checked, into `~/.bun/bin`, no Homebrew), after its own yes; `ade doctor` lists each tool | **built** (A15) |
+| `ade setup --tools [required\|extras]` | Install what is missing (git, python3, tmux, gh, gitleaks, node; the viewer extras yazi, bat, glow, poppler, chafa and Visual Studio Code) with Homebrew or apt, after one yes at a terminal; bun from its own pinned release (sha256 checked, into `~/.bun/bin`, no Homebrew), after its own yes; Chromium from the pinned Playwright MCP, after its own yes (A53); `ade doctor` lists each tool | **built** (A15) |
 | `ade update [--check \| --rollback \| --auto on\|off]` | ade itself (download, sha256 against the release's `release.json`, checked in a temp folder, the old one kept as `.ade.prev`, one rename; `--rollback` swaps them back), the hub (`git pull --ff-only`, `bin/method sync`; a hub with no `bin/update`, at a terminal: ade-brain's newest release runs its updater on it, which asks first, A37), ade-skills plugins, Claude Code, `ade ui` reloaded in place; nothing is stopped; one notify line | **built** (A11, A37) |
 
 Exit codes: `0` success, `1` a failure while working (a fetch or a copy), `2` a usage problem or a missing hub, script
@@ -511,7 +519,8 @@ In plain words:
 - **Tools are installed only after a yes.** `install.sh`, `ade setup` and `ade setup --tools` show the exact `brew
   install` or `sudo apt-get install -y` line and run it only after you answer yes at the terminal; nothing is piped to
   a shell. bun is the one tool `ade` downloads itself: a pinned release from bun's GitHub releases, installed only
-  when its sha256 matches the release's `SHASUMS256.txt`.
+  when its sha256 matches the release's `SHASUMS256.txt`. Chromium comes from the pinned Playwright MCP's
+  `install-browser` (A53), after its own yes, and never from an agent session.
 - **Nothing of yours is deleted.** `ade clean` removes only ade's and the hub's own markers, temp folders and dead tmux
   sessions, and worktrees whose branch is merged and that have no changes. `ade reset --hub` never deletes a hub: after
   you type its name, and only when everything in it is committed and pushed, it moves it to the Trash (macOS: Finder or

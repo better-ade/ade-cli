@@ -4934,11 +4934,12 @@ clip_copy() {   # <path>: onto the clipboard on stdin (clip_cmd), shell-quoted u
 
 # the tools ade uses: the required ones (checked by install.sh and ade setup) and the viewer extras (one step in ade
 # setup); ade setup --tools installs what is missing with Homebrew (macOS) or apt (Ubuntu), after a yes at a terminal;
-# bun comes from its own release (bun_install), with neither
-REQUIRED_TOOLS="git python3 curl tmux gh gitleaks bun"   # curl before bun: bun_fetch downloads with it (A22)
+# bun comes from its own release (bun_install), with neither; Chromium from the pinned Playwright MCP (chromium_install)
+REQUIRED_TOOLS="git python3 curl tmux gh gitleaks bun node chromium"   # curl before bun (A22); node before chromium (A53)
 EXTRA_TOOLS="yazi bat glow poppler chafa code"
 tool_bin() { local c; for c in "$1" $([ "$1" = bat ] && echo batcat); do command -v "$c" 2> /dev/null && return 0; done; return 1; }   # Ubuntu names bat batcat
-tool_present() { case "$1" in poppler) command -v pdftotext && command -v pdftoppm ;; *) tool_bin "$1" ;; esac > /dev/null 2>&1; }
+tool_present() { case "$1" in poppler) command -v pdftotext && command -v pdftoppm ;; node) command -v node && command -v npx ;;
+  chromium) shot_py chromium ;; *) tool_bin "$1" ;; esac > /dev/null 2>&1; }
 tools_missing() { local t out=""; for t in "$@"; do tool_present "$t" || out="${out:+$out }$t"; done; echo "$out"; }
 tool_what() {
   case "$1" in
@@ -4946,12 +4947,14 @@ tool_what() {
     curl) echo "required: ade downloads bun, Claude Code and its updates with it" ;;
     tmux) echo "required: ade ui" ;; gh) echo "required: ade hub new on GitHub" ;;
     gitleaks) echo "required: the hub's secret scan before each save" ;; bun) echo "required: the Telegram plugin runs on it" ;;
+    node) echo "required: the agents' browser runs on it (npx, the Playwright MCP)" ;;
+    chromium) echo "required: the agents' browser and ade shot (Playwright's Chromium)" ;;
     yazi) echo "extra: ade files with ADE_FILES=yazi; not read-only" ;; bat) echo "extra: syntax colours in ade view, else less -N" ;;
     glow) echo "extra: Markdown rendered in ade view, else plain text" ;; poppler) echo "extra: PDF pages in ade view (pdftotext, pdftoppm)" ;;
     chafa) echo "extra: images on more terminals" ;; code) echo "extra: Visual Studio Code, for c in ade files and ade view" ;;
   esac
 }
-tool_pkg() { case "$1:$2" in brew:python3) echo python ;; brew:code) echo visual-studio-code ;; apt:poppler) echo poppler-utils ;; apt:yazi|apt:glow|apt:code) ;; *) echo "$2" ;; esac; }   # <brew|apt> <tool>
+tool_pkg() { case "$1:$2" in brew:python3) echo python ;; brew:code) echo visual-studio-code ;; apt:poppler) echo poppler-utils ;; apt:node) echo "nodejs npm" ;; apt:yazi|apt:glow|apt:code) ;; *) echo "$2" ;; esac; }   # <brew|apt> <tool>
 tool_page() {   # <tool>: where to get a tool apt does not have
   case "$1" in yazi) echo "https://github.com/sxyazi/yazi/releases (ade works without it)" ;; glow) echo "https://github.com/charmbracelet/glow/releases (ade works without it)" ;; esac
 }
@@ -4960,9 +4963,6 @@ tools_report() {   # ade doctor: each tool, installed or missing
   for t in $REQUIRED_TOOLS $EXTRA_TOOLS; do
     if tool_present "$t"; then printf '  %-8s installed\n' "$t"; else printf '  %-8s missing (%s)\n' "$t" "$(tool_what "$t")"; fi
   done
-  # Playwright's Chromium (ade shot): the hub's browser, found where the hub finds it; ade setup --tools does not install it
-  if shot_py chromium > /dev/null 2>&1; then printf '  %-8s installed\n' chromium
-  else printf '  %-8s missing (%s)\n' chromium "extra: ade shot url and ade shot agent; npx -y @playwright/mcp install-browser chromium"; fi
   # story U6: the diagram drawer (mermaid), pinned by its sha256; ade setup --diagrams fetches it
   if mermaid_present; then printf '  %-8s installed\n' mermaid
   else printf '  %-8s missing (%s)\n' mermaid "extra: diagrams in ade web's Docs page; ade setup --diagrams adds it"; fi
@@ -4980,12 +4980,31 @@ install_why() {
     *"not trusted"*|*"tap trust"*) case "$2" in *" "*) echo "Homebrew does not trust one of its taps yet (see brew trust)" ;; *) echo "Homebrew does not trust the ${2##*/} tap yet" ;; esac ;;
   esac
 }
-tools_install() {   # <tool>...: the packages (pkgs_install), then bun from its release (bun_install); 1 = one is not installed
-  local t bun=0 rc=0 others=(); TOOLS_WHY=""
-  for t in "$@"; do if [ "$t" = bun ]; then bun=1; else others+=("$t"); fi; done
+tools_install() {   # <tool>...: the packages (pkgs_install), bun (bun_install), then Chromium (chromium_install); 1 = one is not installed
+  local t bun=0 chr=0 rc=0 others=(); TOOLS_WHY=""
+  for t in "$@"; do case "$t" in bun) bun=1 ;; chromium) chr=1 ;; *) others+=("$t") ;; esac; done
   [ "${#others[@]}" = 0 ] || pkgs_install "${others[@]}" || rc=1
   [ "$bun" = 0 ] || bun_install || rc=1
+  [ "$chr" = 0 ] || chromium_install || rc=1
   return "$rc"
+}
+# the agents' browser (story A53): Playwright's Chromium from the pinned Playwright MCP, the same pin as the hub's
+# browser_mcp_pkg and ade-computer's PLAYWRIGHT_MCP_VERSION (.ade/context/browser-pin.md); the OS decides how, and
+# anything else installs nothing. Asked at a terminal, like the packages; never from an agent session.
+BROWSER_MCP_PKG="@playwright/mcp@0.0.84"
+chromium_install() {   # 1 = not installed
+  local cmd="npx -y $BROWSER_MCP_PKG install-browser chromium"
+  if on_macos; then :
+  elif [ "$(uname 2> /dev/null)" = Linux ] && command -v apt-get > /dev/null 2>&1; then cmd="npx -y $BROWSER_MCP_PKG install-browser --with-deps chromium"
+  else echo "chromium: ade installs it on macOS and Ubuntu; here, run: $cmd"; return 1; fi
+  case "$(uname -m 2> /dev/null)" in x86_64|amd64|arm64|aarch64) ;; *) echo "chromium: Playwright has no Chromium for $(uname -m 2> /dev/null)"; return 1 ;; esac
+  command -v npx > /dev/null 2>&1 || { echo "chromium: needs node (npx) first; then ade setup --tools"; return 1; }
+  if agent_context; then echo "ade installs nothing from an agent session; run it yourself at a terminal: $cmd"; return 1; fi
+  { [ -t 0 ] && : < /dev/tty; } 2> /dev/null || { echo "to install Chromium, run at a terminal: $cmd (or ade setup --tools)"; return 1; }
+  tty_confirm "Install Chromium for the agents' browser (about 150 MB)? This runs: $cmd" || { echo "nothing installed (later: ade setup --tools)"; return 1; }
+  # cmd: ade's own words (the pinned package above), split on purpose
+  $cmd && shot_py chromium > /dev/null 2>&1 || { echo "chromium: not installed ($cmd)"; return 1; }
+  echo "chromium: installed"
 }
 pkgs_install() {   # <tool>...: one question at a terminal, then brew install or apt-get install -y; 1 = not installed
   local m="" t p pkgs="" cmd pre rc tmp; TOOLS_WHY=""
@@ -8337,7 +8356,7 @@ def chromium():
 if op == "chromium":
     c = chromium(); print(c or ""); sys.exit(0 if c else 1)
 NO_CHROMIUM = ("Playwright's Chromium is not installed, so there is no browser to take this shot with; get it with: "
-               "npx -y @playwright/mcp install-browser chromium (on a server, the hub's bin/server install does it)")
+               "ade setup --tools (on a server, the hub's bin/server install does it)")
 
 class Timeout(Exception): pass
 class Closed(Timeout): pass   # Chromium closed its end of the pipe

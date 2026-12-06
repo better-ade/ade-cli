@@ -427,6 +427,125 @@ diagrams_setup() {   # story U6 AC8: ade setup --diagrams fetches the pinned mer
   bash "$ADE" setup --diagrams x > /dev/null 2>&1; assert_eq "$?" 2 "a usage error"
 }
 
-ALL="diagrams_setup check_matches_work live_limit live_not_signed_in live_other_error live_go_on live_hostile sign_in_fails key_store_fails telegram_fails live_test_temp_safety exported_names_cleared ready_whole_line top_keeps_allowed failed_asks_key_again guided_default_mode other_hub_errors_pass reasons_scrubbed gemini_account hidden_on_a_pty installer_asks_first account_signin key_only_on_stdin glm_needs_live_check hub_when_missing guided_session check_changes_nothing top_first_only_one focus_multi_live_tests no_gpt_or_codex telegram_step test_reruns"
+# story A53: the agents' browser. A world where every tool is there but what a check takes away: $T/sys (the system's
+# commands without the ones faked here), a finished hub, and fakes in $F that log "name args" to $CALLS: uname
+# (FAKE_OS, FAKE_CPU), npx (puts a fake Chromium under $PLAYWRIGHT_BROWSERS_PATH, a temp folder), brew and apt-get
+# (installing node puts node and npx in $F), sudo (runs the rest). Never a real npx, brew, apt-get or sudo, never the
+# network, never a real Chromium.
+browser_farm() {
+  python3 - "$T/sys" "$(command -v python3)" "$(command -v git)" <<'PY'
+import os, sys
+d = sys.argv[1]; os.makedirs(d, exist_ok=True)
+skip = set("node npx npm nodejs bun gitleaks claude gh brew apt-get apt sudo uname open xdg-open tmux yazi bat batcat glow pdftotext "
+           "pdftoppm chafa code security pass gpg pbcopy xclip xsel wl-copy".split())
+for name, target in (("python3", sys.argv[2]), ("git", sys.argv[3])):
+    os.symlink(target, os.path.join(d, name))
+for src in ("/usr/bin", "/bin", "/usr/sbin", "/sbin"):
+    try: names = os.listdir(src)
+    except OSError: continue
+    for n in names:
+        p = os.path.join(d, n)
+        if n not in skip and not os.path.lexists(p) and os.access(os.path.join(src, n), os.X_OK):
+            os.symlink(os.path.join(src, n), p)
+PY
+}
+browser_world() {   # [nonode]: node and npx missing too (by default they are there)
+  fresh; F="$T/fakebin"; H="$T/hub"; mkdir -p "$F" "$T/cwd"; : > "$T/cwd/notes.txt"; browser_farm   # A50: a folder with a file
+  export CALLS="$T/calls" FT="$T" ADE_HUB="$H" PLAYWRIGHT_BROWSERS_PATH="$T/pw" ADE_SKILLS_REPO="$T/no-ade-skills"; : > "$CALLS"
+  unset FAKE_OS FAKE_CPU
+  make_hub "$H" acme; printf 'HUB_NAME=acme\nHUB_ROOT_PROVIDER=anthropic\n' > "$H/hub.conf"; mkdir -p "$H/projects/web"
+  printf '#!/bin/bash\nexit 0\n' > "$H/bin/keys"; printf '#!/bin/bash\nexit 0\n' > "$H/bin/chat"; printf '#!/bin/bash\nexit 0\n' > "$H/bin/doctor"
+  printf '#!/bin/bash\n[ "$1" != api ] || echo tester\n' > "$F/gh"
+  local c; for c in claude tmux gitleaks bun yazi bat glow pdftotext pdftoppm chafa code; do printf '#!/bin/bash\nexit 0\n' > "$F/$c"; done
+  printf '#!/bin/bash\ncase "${1:-}" in ""|-s) echo "${FAKE_OS:-Darwin}" ;; -m) echo "${FAKE_CPU:-arm64}" ;; *) exec "%s" "$@" ;; esac\n' "$(command -v uname)" > "$F/uname"
+  cat > "$T/npx" <<'STUB'
+#!/bin/bash
+echo "npx $*" >> "$CALLS"; c="$PLAYWRIGHT_BROWSERS_PATH/chromium-1/chrome-linux"; mkdir -p "$c"; printf '#!/bin/bash\n' > "$c/chrome"; chmod +x "$c/chrome"
+STUB
+  printf '#!/bin/bash\necho "node $*" >> "$CALLS"\n' > "$T/node"
+  printf '#!/bin/bash\necho "brew $*" >> "$CALLS"; case " $* " in *" node "*) cp "$FT/node" "$FT/npx" "$FT/fakebin/" ;; esac\n' > "$F/brew"
+  printf '#!/bin/bash\necho "apt-get $*" >> "$CALLS"; case " $* " in *" nodejs "*) cp "$FT/node" "$FT/npx" "$FT/fakebin/" ;; esac\n' > "$F/apt-get"
+  printf '#!/bin/bash\necho "sudo $*" >> "$CALLS"; exec "$@"\n' > "$F/sudo"
+  chmod +x "$F"/* "$T/npx" "$T/node" "$H/bin/"*
+  [ "${1:-}" = nonode ] || cp "$T/node" "$T/npx" "$F/"
+}
+br() { local k="$1"; shift; (cd "$T/cwd" && pty_run "$k" env PATH="$F:$T/sys" "$BASH" "$ADE" "$@") > "$T/out" 2>&1; }   # at a terminal, <keys> typed ahead
+brp() { (cd "$T/cwd" && PATH="$F:$T/sys" "$BASH" "$ADE" "$@") < /dev/null > "$T/out" 2>&1; }   # without a terminal
+npx_calls() { grep '^npx ' "$CALLS"; }
+fake_chromium() { mkdir -p "$PLAYWRIGHT_BROWSERS_PATH/chromium-1/chrome-linux"; printf '#!/bin/bash\n' > "$PLAYWRIGHT_BROWSERS_PATH/chromium-1/chrome-linux/chrome"; chmod +x "$PLAYWRIGHT_BROWSERS_PATH/chromium-1/chrome-linux/chrome"; }
+MAC_CMD="npx -y @playwright/mcp@0.0.84 install-browser chromium"; APT_CMD="npx -y @playwright/mcp@0.0.84 install-browser --with-deps chromium"
+
+chromium_mac() {   # A53 AC1: macOS and a yes: ade setup's first step runs the pinned Playwright MCP, without --with-deps
+  browser_world; br "y\n" setup
+  assert_contains "$T/out" "missing tools ade needs: chromium" "the first step names it"
+  assert_contains "$T/out" "Install Chromium for the agents' browser (about 150 MB)? This runs: $MAC_CMD [y/N]" "asked first, with the size and the command"
+  assert_eq "$(npx_calls)" "$MAC_CMD" "npx ran once: the pinned MCP, no --with-deps"
+  assert_contains "$T/out" "chromium: installed" "said"; assert_not_contains "$CALLS" "apt-get" "no apt on macOS"; assert_not_contains "$CALLS" "sudo" "no sudo"
+}
+
+chromium_ubuntu() {   # A53 AC2: Linux with apt-get: install-browser --with-deps (x86_64 and arm64)
+  local cpu; for cpu in x86_64 aarch64; do
+    browser_world; FAKE_OS=Linux FAKE_CPU="$cpu" br "y\n" setup --tools; assert_eq "$?" 0 "$cpu: installed"
+    assert_eq "$(npx_calls)" "$APT_CMD" "$cpu: npx ran once, with --with-deps"
+    assert_contains "$T/out" "This runs: $APT_CMD [y/N]" "$cpu: the command shown before the yes"; assert_contains "$T/out" "chromium: installed" "$cpu: said"
+  done
+}
+
+chromium_other_os() {   # A53 AC3: another OS (FreeBSD, or Linux without apt-get): npx does not run; the command and exit 1
+  local os; for os in FreeBSD Linux; do
+    browser_world; [ "$os" = FreeBSD ] || rm "$F/apt-get"
+    FAKE_OS="$os" FAKE_CPU=x86_64 br "y\n" setup --tools; assert_eq "$?" 1 "$os: exit 1"
+    assert_eq "$(npx_calls)" "" "$os: npx does not run"; assert_not_contains "$T/out" "[y/N]" "$os: nothing asked"
+    assert_contains "$T/out" "here, run: $MAC_CMD" "$os: the command to run"
+  done
+}
+
+chromium_arch() {   # A53 AC4: a CPU Playwright has no Chromium for (riscv64): npx does not run
+  local os; for os in Darwin Linux; do
+    browser_world; FAKE_OS="$os" FAKE_CPU=riscv64 br "y\n" setup --tools; assert_eq "$?" 1 "$os riscv64: exit 1"
+    assert_eq "$(npx_calls)" "" "$os riscv64: npx does not run"; assert_not_contains "$T/out" "[y/N]" "$os riscv64: nothing asked"
+    assert_contains "$T/out" "chromium: Playwright has no Chromium for riscv64" "$os riscv64: says so"
+  done
+}
+
+chromium_present() {   # A53 AC5: Chromium already in PLAYWRIGHT_BROWSERS_PATH: nothing asked, nothing downloaded; doctor: installed
+  browser_world; fake_chromium
+  br "y\ny\n" setup --tools; assert_eq "$?" 0 "--tools: done"; assert_contains "$T/out" "tools: everything ade uses is installed" "--tools: nothing missing"
+  br "y\ny\n" setup; assert_not_contains "$T/out" "Chromium" "ade setup: nothing about Chromium"
+  assert_eq "$(npx_calls)" "" "npx never ran"; assert_not_contains "$CALLS" "brew" "nothing installed"
+  brp doctor; grep -q "^  chromium installed$" "$T/out" || { cat "$T/out"; fail "doctor: chromium installed"; }
+}
+
+chromium_no() {   # A53 AC6: a no, no terminal, or an agent session: nothing installed
+  browser_world; br "n\n" setup --tools; assert_eq "$?" 1 "a no: exit 1"; assert_contains "$T/out" "nothing installed (later: ade setup --tools)" "a no: said"
+  assert_eq "$(npx_calls)" "" "a no: npx does not run"
+  brp setup --tools; assert_eq "$?" 1 "no terminal: exit 1"; assert_eq "$(npx_calls)" "" "no terminal: npx does not run"
+  assert_contains "$T/out" "to install Chromium, run at a terminal: $MAC_CMD (or ade setup --tools)" "no terminal: the command"
+  CLAUDECODE=1 br "y\n" setup --tools; assert_eq "$?" 1 "an agent: exit 1"; assert_eq "$(npx_calls)" "" "an agent: npx does not run"
+  assert_contains "$T/out" "ade installs nothing from an agent session; run it yourself at a terminal: $MAC_CMD" "an agent: the command"
+  ! [ -e "$PLAYWRIGHT_BROWSERS_PATH" ] || fail "no Chromium appeared"
+}
+
+node_required() {   # A53 AC7: without node, doctor lists node and Chromium as missing and required; brew node, apt nodejs npm
+  browser_world nonode; brp doctor
+  grep -q "^  node     missing (required: the agents' browser runs on it (npx, the Playwright MCP))$" "$T/out" || { cat "$T/out"; fail "doctor: node required"; }
+  grep -q "^  chromium missing (required: the agents' browser and ade shot (Playwright's Chromium))$" "$T/out" || { cat "$T/out"; fail "doctor: chromium required"; }
+  assert_eq "$(grep -c '^  chromium ' "$T/out")" 1 "one Chromium line, no extra one"; assert_not_contains "$T/out" "extra: ade shot" "no longer an extra"
+  br "y\nn\n" setup --tools; assert_contains "$CALLS" "brew install node" "brew installs node"
+  browser_world nonode; FAKE_OS=Linux FAKE_CPU=x86_64 br "y\nn\n" setup --tools
+  assert_contains "$CALLS" "apt-get install -y nodejs npm" "apt installs nodejs npm"
+}
+
+chromium_after_node() {   # A53 AC8: one ade setup --tools run installs node, then Chromium
+  local os want inst
+  for os in Darwin Linux; do
+    browser_world nonode; inst="brew install node"; want="$MAC_CMD"; [ "$os" = Darwin ] || { inst="apt-get install -y nodejs npm"; want="$APT_CMD"; }
+    FAKE_OS="$os" FAKE_CPU=x86_64 br "y\ny\n" setup --tools; assert_eq "$?" 0 "$os: both installed"
+    assert_contains "$T/out" "missing tools ade needs: node chromium" "$os: both named"; assert_eq "$(npx_calls)" "$want" "$os: Chromium installed"
+    [ "$(grep -n "$inst" "$CALLS" | head -1 | cut -d: -f1)" -lt "$(grep -n '^npx ' "$CALLS" | cut -d: -f1)" ] 2> /dev/null || { cat "$CALLS"; fail "$os: node before Chromium"; }
+  done
+}
+
+ALL="chromium_mac chromium_ubuntu chromium_other_os chromium_arch chromium_present chromium_no node_required chromium_after_node diagrams_setup check_matches_work live_limit live_not_signed_in live_other_error live_go_on live_hostile sign_in_fails key_store_fails telegram_fails live_test_temp_safety exported_names_cleared ready_whole_line top_keeps_allowed failed_asks_key_again guided_default_mode other_hub_errors_pass reasons_scrubbed gemini_account hidden_on_a_pty installer_asks_first account_signin key_only_on_stdin glm_needs_live_check hub_when_missing guided_session check_changes_nothing top_first_only_one focus_multi_live_tests no_gpt_or_codex telegram_step test_reruns"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok
