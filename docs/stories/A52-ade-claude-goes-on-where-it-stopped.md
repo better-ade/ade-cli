@@ -103,3 +103,55 @@ session_file() { ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$1.jsonl" 
 ## Out of scope
 Focus sessions (`ade work`, `bin/work`: they have their own `--continue` and `--resume`), `ade ui`'s other tabs,
 Telegram, and keeping the id in `hub.conf`.
+
+## Verification
+The reviewer's gate, 2026-12-07, on c999902 (base 185c58b), branch `a52-resume-main`, a clean tree, started once no
+other suite ran. Medium risk: the build's quick review (done by the reviewer, the builder did none) and the gate.
+
+`bash tests/lint.sh`: "lint: ok (and a planted warning fails)", exit 0 (shellcheck 0.11.0).
+
+`bash tests/run.sh`, run by the reviewer (never the builder), 28 of 28 files "ok", no FAIL line, 2125 s (exit 0, as
+run.sh ends `exit $rc`; the log has no other line):
+```
+bash 5.3.20(1)-release (/opt/homebrew/bin/bash)
+ok    test_ade.sh
+ok    test_bun.sh
+ok    test_claude.sh
+ok    test_clean.sh
+ok    test_connect.sh
+ok    test_docs.sh
+ok    test_files.sh
+ok    test_guide.sh
+ok    test_hostile.sh
+ok    test_hub.sh
+ok    test_keys.sh
+ok    test_nohub.sh
+ok    test_orchestrator.sh
+ok    test_project.sh
+ok    test_prompts.sh
+ok    test_releases.sh
+ok    test_restore.sh
+ok    test_setup.sh
+ok    test_shot.sh
+ok    test_skills.sh
+ok    test_style.sh
+ok    test_telegram.sh
+ok    test_ubuntu.sh
+ok    test_ui.sh
+ok    test_update.sh
+ok    test_web.sh
+ok    test_work.sh
+ok    test_writes.sh
+```
+A first run (1752 s, EXIT=1) failed four files, test_guide, test_keys, test_prompts and test_style, each on a Ctrl-C
+assertion only. The reviewer had started it as a background job, whose shell ignores SIGINT, so the Ctrl-C tests
+could not pass. The second run started SIGINT-default, and all four passed. The builder's test_releases flake did
+not show in either run.
+
+Review (one pass): the folder-name rule (pwd -P, each character outside A-Za-z0-9 made a -) matches Claude Code's
+existing project folders; the id file is read only if regular, not a link, at most 64 bytes, and valid_uuid
+(lower-case) gates it before a path or a flag; `--new` with `--`, an agent session or a folder adds nothing, and
+on the ui path drops the saved id before tab 0 runs; no `set -u` hole found; no secret; no AI attribution.
+Mutations on a scratch copy: dropping the ui-path `--new` removal is caught (resume_new); dropping the agent guard
+is caught (resume_agent). Not caught, and no acceptance criterion names them: removing the `! -L` check, the 64-byte
+cap, and `pwd -P` (a hub reached through a symlink). Minor follow-up: a test for each.
