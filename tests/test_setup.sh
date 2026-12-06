@@ -662,6 +662,12 @@ node_stale() {   # A54 AC1: on Linux, a ~/.local/node that is not NODE_VERSION i
   browser_world nonode; node_fakes; node_ade "$T/ade-node" "$NODE_X64" "$NODE_ARM64"; local_node 24.0.0
   FAKE_OS=Linux FAKE_CPU=x86_64 brn "n\ny\n" setup --tools; assert_eq "$?" 1 "node kept: exit 1"
   assert_contains "$T/out" "missing tools ade needs: node chromium" "both named"; assert_eq "$(npx_calls)" "$APT_CMD" "Chromium on the out-of-date node"
+  # an agent session, or no terminal: the out-of-date node is kept, nothing downloaded
+  : > "$CALLS"; CLAUDECODE=1 FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 1 "an agent: exit 1"
+  assert_contains "$T/out" "ade installs nothing from an agent session; run it yourself at a terminal: ade setup --tools" "an agent: said"
+  (cd "$T/cwd" && FAKE_OS=Linux FAKE_CPU=x86_64 PATH="$F:$T/sys" "$BASH" "$T/ade-node" setup --tools) < /dev/null > "$T/out" 2>&1; assert_eq "$?" 1 "no terminal: exit 1"
+  assert_contains "$T/out" "to install node, run at a terminal: ade setup --tools" "no terminal: said"
+  assert_not_contains "$CALLS" "curl " "neither downloads"; assert_contains "$HOME/.local/node/bin/node" "v24.0.0" "the old one kept"
 }
 
 node_path_linux_only() {   # A54 AC2: ~/.local/node/bin first in what ade runs on Linux only; on the Mac, the node already on PATH
@@ -678,6 +684,12 @@ chromium_names_node() {   # A54 AC3: Chromium's refusal names the node it found;
   assert_contains "$T/out" "(with npx) first; found no node, no npx; then ade setup --tools" "no node: said"; assert_eq "$(npx_calls)" "" "no node: no npx"
   browser_world nonode; cp "$T/node" "$F/node"; br "n\n" setup --tools; assert_eq "$?" 1 "no npx: exit 1"
   assert_contains "$T/out" "(with npx) first; found v22.0.0 at $F/node, no npx; then ade setup --tools" "no npx: said"; assert_eq "$(npx_calls)" "" "no npx: npx does not run"
+  # a node whose --version prints control bytes: none reach the terminal
+  browser_world; printf '#!/bin/bash\ncase "${1:-}" in -p) echo 18 ;; --version) printf "\\033]0;x\\007v18.0.0\\n" ;; esac\n' > "$F/node"
+  br "n\n" setup --tools; assert_contains "$T/out" "found ]0;xv18.0.0 at $F/node" "control bytes dropped"
+  # the same in ade doctor's out-of-date line: a ~/.local/node whose --version prints control bytes
+  browser_world; local_node 24.0.0; printf '#!/bin/bash\ncase "${1:-}" in -p) echo 24 ;; --version) printf "\\033]0;x\\007v24.0.0\\n" ;; esac\n' > "$HOME/.local/node/bin/node"
+  FAKE_OS=Linux brp doctor; assert_contains "$T/out" "  node     out of date (]0;xv24.0.0 in ~/.local/node; ade setup --tools puts in v" "doctor: control bytes dropped"
 }
 
 node_place_rollback() {   # A54 AC4: the last rename fails: the old ~/.local/node back in place, nothing beside it
@@ -710,17 +722,25 @@ node_unpack_checks() {   # A54 AC5: no bin/npx, or a node that does not run: not
   ! [ -e "$HOME/.local/node" ] || fail "does not run: nothing installed"
 }
 
-node_messages() {   # A54 AC6: a cut-off tarball says tar's last line; replacing ~/.local/node names its npm -g packages first
+node_messages() {   # A54 AC6: a failed unpack says tar's reason, never its closing line; replacing ~/.local/node names its npm -g packages first
   local why n q
   browser_world nonode; node_fakes; local_node 18.19.1   # the x64 tarball cut in half, its own sha256 pinned: only the unpack fails
   head -c "$(( $(wc -c < "${NODE_TGZ}-x64.tar.gz") / 2 ))" "${NODE_TGZ}-x64.tar.gz" > "$T/cut"; mv "$T/cut" "${NODE_TGZ}-x64.tar.gz"
   node_ade "$T/ade-node" "$(sha "${NODE_TGZ}-x64.tar.gz")" "$NODE_ARM64"
-  why="$(mkdir "$T/u" && tar -xzf "${NODE_TGZ}-x64.tar.gz" -C "$T/u" --no-same-owner 2>&1 > /dev/null < /dev/null | tail -1)"; [ -n "$why" ] || fail "tar says why"
+  why="$(mkdir "$T/u" && tar -xzf "${NODE_TGZ}-x64.tar.gz" -C "$T/u" --no-same-owner 2>&1 > /dev/null < /dev/null | grep -vF -e 'Exiting with failure status' -e 'Error is not recoverable' -e 'Error exit delayed' | tail -1)"; [ -n "$why" ] || fail "tar says why"
   FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 1 "a cut-off tarball: exit 1"
   assert_contains "$T/out" "node: node-v$NODE_V-linux-x64.tar.gz could not be unpacked ($why); nothing installed" "tar's last line, in brackets"
   n="$(grep -nxF "The node now in ~/.local/node is replaced, with any npm -g packages in it." "$T/out" | cut -d: -f1)"
   q="$(grep -n "Install node now? \[y/N\]" "$T/out" | cut -d: -f1)"
   [ -n "$n" ] && [ -n "$q" ] && [ "$n" -lt "$q" ] || { cat "$T/out"; fail "the npm -g packages named before the question"; }
+  # GNU tar on a full disk (its real output): the reason, never tar's closing line
+  browser_world nonode; node_fakes; node_ade "$T/ade-node" "$NODE_X64" "$NODE_ARM64"
+  printf '#!/bin/bash\ncase " $* " in *" -xzf "*"/node.tar.gz "*) printf "tar: node-v1/bin/node: Wrote only 1536 of 10240 bytes\\ntar: node-v1/lib/a: Cannot write: No space left on device\\ntar: Exiting with failure status due to previous errors\\n" >&2; exit 2 ;; esac\nexec "%s" "$@"\n' "$(command -v tar)" > "$F/tar"; chmod +x "$F/tar"
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 1 "a full disk: exit 1"
+  assert_contains "$T/out" "could not be unpacked (tar: node-v1/lib/a: Cannot write: No space left on device); nothing installed" "a full disk: the reason, not tar's closing line"
+  # a tar that fails and says nothing: never "()"
+  printf '#!/bin/bash\ncase " $* " in *" -xzf "*"/node.tar.gz "*) exit 2 ;; esac\nexec "%s" "$@"\n' "$(command -v tar)" > "$F/tar"
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_contains "$T/out" "could not be unpacked (tar gave no reason); nothing installed" "a silent tar"
 }
 
 chromium_after_node() {   # A53 AC8: one ade setup --tools run installs node, then Chromium

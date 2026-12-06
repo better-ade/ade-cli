@@ -1,6 +1,7 @@
 # A54: ade's node updates with its pin, and every failure says why
 
-Status: **Approved (2026-12-06)**: the owner's "yes" to "Approve A54 and V7?". From the review of A53's fix round
+Status: **Approved (2026-12-06)**: the owner's "yes" to "Approve A54 and V7?". Amended for the fix round
+(2026-12-07): the owner's "all four" (F1 to F4, https://claude.ai/artifact/93qXvsyszvSjXZS8hUu31U). From the review of A53's fix round
 (items 2 to 6); the owner asked for this story: "a53 stories yes" (2026-12-06). Builds on A53 (branch `a53-chromium`, a325b55): it starts after A53 merges.
 
 Risk: **high** (it installs programs, and replaces `~/.local/node`). Review: the build's thorough review plus one
@@ -119,8 +120,11 @@ node_path() {
 ```diff
 -  elif ! { mkdir "$tmp/u" && tar -xzf "$tmp/node.tar.gz" -C "$tmp/u" --no-same-owner; } < /dev/null > /dev/null 2>&1; then why="$tar could not be unpacked"
 +  elif ! { mkdir "$tmp/u" && tar -xzf "$tmp/node.tar.gz" -C "$tmp/u" --no-same-owner; } < /dev/null > /dev/null 2> "$tmp/tar.err"; then
-+    why="$tar could not be unpacked ($(plain "$(tail -1 "$tmp/tar.err" 2> /dev/null)"))"
++    r="$(grep -vF -e 'Exiting with failure status' -e 'Error is not recoverable' -e 'Error exit delayed' "$tmp/tar.err" 2> /dev/null | tail -1)"
++    why="$tar could not be unpacked ($(plain "${r:-tar gave no reason}"))"
 ```
+(Fix round F1: `r` joins node_install's locals. GNU tar and bsdtar end with a closing line, so `tail -1` alone
+lost the reason.)
 `ade:5090`
 ```
   elif [ "$("$tmp/u/$top/bin/node" --version 2> /dev/null < /dev/null)" != "v$NODE_VERSION" ]; then why="node $NODE_VERSION does not run on this computer"
@@ -193,21 +197,26 @@ New tests go after `node_from_nodejs_org` (`tests/test_setup.sh:635`) and join `
    `node     out of date (v24.0.0 in ~/.local/node; ade setup --tools puts in v24.22.3)`, and `ade setup --tools`
    offers the pinned tarball and replaces it after a yes. A `~/.local/node` with `v24.22.3` is `installed` and nothing
    is downloaded. A node 22 elsewhere on PATH, with no `~/.local/node`, is `installed`. On the Mac nothing is out of
-   date. An out-of-date node does not stop Chromium.
+   date. An out-of-date node does not stop Chromium. In an agent session, or with no terminal, an out-of-date node is
+   kept, nothing is downloaded, and the exit is 1 (fix round F2).
 2. **node_path_linux_only**: on Linux, `~/.local/node/bin` comes first in what ade runs (A53's test, now with
    `FAKE_OS=Linux`). On Darwin, with the same `~/.local/node`, the hub's `bin/doctor` finds the fakebin's node, not
    `~/.local/node`'s.
 3. **chromium_names_node**: with node 18 at a known path, the refusal reads `found v18.… at <that path>`; with no
    node, `found no node`; with node but no npx, the line ends `, no npx`. npx does not run in any of them. (The fake
-   node in `tests/helpers.sh:133` answers only `-p` today; it answers `--version` too.)
+   node in `tests/helpers.sh:133` answers only `-p` today; it answers `--version` too.) The version node prints is
+   shown without control bytes (through `plain`), here and in `ade doctor`'s out-of-date line (fix round F3).
 4. **node_place_rollback**: when the last rename fails, the old `~/.local/node` is back in place, nothing else named
    `node*` is left in `~/.local`, the output says `node: ade could not write ~/.local/node; nothing installed`, and
    the exit is 1.
 5. **node_unpack_checks**: a tarball without `bin/npx`, and a node that answers another version, each install
    nothing, say why (`has no bin/node or bin/npx`; `does not run on this computer; get node 20 or newer from
    https://nodejs.org/en/download`) and exit 1.
-6. **node_messages**: a cut-off tarball's message carries tar's last line in brackets (`could not be unpacked (`),
-   and replacing an existing `~/.local/node` says `with any npm -g packages in it` before the question.
+6. **node_messages**: a failed unpack's message carries tar's reason in brackets: its last line that is not one of
+   tar's closing lines (GNU `Exiting with failure status…` / `Error is not recoverable…`, bsdtar `Error exit
+   delayed…`). A full disk (GNU tar's real output, from a fake tar) reads
+   `(tar: …: Cannot write: No space left on device)`; a tar that says nothing reads `(tar gave no reason)`. Replacing
+   an existing `~/.local/node` says `with any npm -g packages in it` before the question (fix round F1).
 
 Each test must fail before its code exists; the builder shows that.
 
@@ -223,6 +232,15 @@ Each test must fail before its code exists; the builder shows that.
   `ade doctor` with the A53 node shows `installed`; after editing `NODE_VERSION` in a copy, `out of date`.
 - Assumption: a version in `~/.local/node` newer than the pin is also replaced (Default 1). ade alone writes there.
 - Story format: the source and a diff per change, per the owner's standing rule, as A53 does.
+
+## Fix round (2026-12-07)
+The reviewer's gate on 8986b61 was green (28 ok, EXIT=0, 1627 s), but F1 was material. The owner chose all four
+("all four", 2026-12-07); the source and diffs are at https://claude.ai/artifact/93qXvsyszvSjXZS8hUu31U.
+- F1 (material): tar's reason, never its closing line, and never "()": section "The change" (`ade:5088`) and AC6.
+- F2: the agent-session and no-terminal guards on the update path get a test: AC1. Closes A53's follow-up 1.
+- F3: `plain` around `node --version` at `ade:4966` (doctor) and `ade:5040` (`node_found`): AC3.
+- F4: README.md:175-177: an old `~/.local/node` is `out of date` and replaced after a yes (its `npm -g` packages
+  go with it); `ade` puts `~/.local/node/bin` first on PATH on Linux. README.md joins the files this story changes.
 
 ## References
 - review — https://claude.ai/artifact/UN7AavacSj9UTrwKSCistV, items 2 to 6

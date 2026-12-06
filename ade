@@ -4963,7 +4963,7 @@ tools_report() {   # ade doctor: each tool, installed or missing (node: out of d
   local t; echo "ade tools:"
   for t in $REQUIRED_TOOLS $EXTRA_TOOLS; do
     if tool_present "$t"; then printf '  %-8s installed\n' "$t"
-    elif [ "$t" = node ] && node_ok; then printf '  %-8s out of date (%s in ~/.local/node; ade setup --tools puts in v%s)\n' node "$(node_local_v)" "$NODE_VERSION"
+    elif [ "$t" = node ] && node_ok; then printf '  %-8s out of date (%s in ~/.local/node; ade setup --tools puts in v%s)\n' node "$(plain "$(node_local_v)")" "$NODE_VERSION"
     else printf '  %-8s missing (%s)\n' "$t" "$(tool_what "$t")"; fi
   done
   # story U6: the diagram drawer (mermaid), pinned by its sha256; ade setup --diagrams fetches it
@@ -5037,7 +5037,7 @@ node_local_v() { "$HOME/.local/node/bin/node" --version 2> /dev/null < /dev/null
 node_stale() { [ "$(uname -s 2> /dev/null)" = Linux ] && [ -x "$HOME/.local/node/bin/node" ] && [ "$(node_local_v)" != "v$NODE_VERSION" ]; }
 # node_found: the node on PATH, for a message: "v18.19.1 at /usr/bin/node", "no node", plus ", no npx"
 node_found() { local n; n="$(command -v node 2> /dev/null)"
-  if [ -n "$n" ]; then printf '%s at %s' "$(node --version 2> /dev/null < /dev/null || echo "a node that does not run")" "$n"; else printf 'no node'; fi
+  if [ -n "$n" ]; then printf '%s at %s' "$(plain "$(node --version 2> /dev/null < /dev/null || echo "a node that does not run")")" "$n"; else printf 'no node'; fi
   command -v npx > /dev/null 2>&1 || printf ', no npx'; }
 # node_path, on every ade run on Linux: the node in ~/.local/node (node_install's) comes first on PATH, for ade and
 # what it runs (the hub's scripts), ahead of an older node elsewhere; unlike bun_path, which leaves a bun already on
@@ -5076,7 +5076,7 @@ node_place() {
 # node_install (Linux): the pinned node from nodejs.org, after a yes typed at a terminal, as bun_install asks (never
 # piped, without a terminal, or from an agent session). 0 = installed; 1 = not (said why)
 node_install() {
-  local cpu want tar top tmp why=""
+  local cpu want tar top tmp why="" r
   if [ "$(uname -s 2> /dev/null)" != Linux ]; then
     echo "node: ade installs it on macOS (Homebrew) and Linux; get node $NODE_MIN or newer from https://nodejs.org/en/download"; return 1
   fi
@@ -5097,7 +5097,8 @@ node_install() {
     why="the download of $tar did not finish ($(plain "$(tail -1 "$tmp/node.tar.gz.err" 2> /dev/null)"))"
   elif [ "$(sha256_of "$tmp/node.tar.gz" 2> /dev/null)" != "$want" ]; then why="$tar does not match its pinned sha256"
   elif ! { mkdir "$tmp/u" && tar -xzf "$tmp/node.tar.gz" -C "$tmp/u" --no-same-owner; } < /dev/null > /dev/null 2> "$tmp/tar.err"; then
-    why="$tar could not be unpacked ($(plain "$(tail -1 "$tmp/tar.err" 2> /dev/null)"))"
+    r="$(grep -vF -e 'Exiting with failure status' -e 'Error is not recoverable' -e 'Error exit delayed' "$tmp/tar.err" 2> /dev/null | tail -1)"
+    why="$tar could not be unpacked ($(plain "${r:-tar gave no reason}"))"
   elif ! [ -x "$tmp/u/$top/bin/node" ] || ! [ -x "$tmp/u/$top/bin/npx" ]; then why="$tar has no bin/node or bin/npx"
   elif [ "$("$tmp/u/$top/bin/node" --version 2> /dev/null < /dev/null)" != "v$NODE_VERSION" ]; then why="node $NODE_VERSION does not run on this computer; get node $NODE_MIN or newer from https://nodejs.org/en/download"
   elif ! node_place "$tmp/u/$top"; then why="ade could not write ~/.local/node"
