@@ -1,0 +1,230 @@
+# A54: ade's node updates with its pin, and every failure says why
+
+Status: **Approved (2026-12-06)**: the owner's "yes" to "Approve A54 and V7?". From the review of A53's fix round
+(items 2 to 6); the owner asked for this story: "a53 stories yes" (2026-12-06). Builds on A53 (branch `a53-chromium`, a325b55): it starts after A53 merges.
+
+Risk: **high** (it installs programs, and replaces `~/.local/node`). Review: the build's thorough review plus one
+adversarial pass, on the stronger model; at most one fix round. Verification: `bash tests/run.sh`, run by the reviewer.
+
+## Today (after A53)
+- On Linux, `ade setup --tools` puts node 24.22.3 from nodejs.org into `~/.local/node`, sha256 pinned.
+- `node_ok` accepts any node 20 or newer. Once `~/.local/node` has a node, a later `NODE_VERSION` (a security release)
+  never reaches that machine.
+- `node_path` runs on every OS. A Mac with its own old `~/.local/node` gets it ahead of Homebrew's node; `node_ok`
+  then fails and `brew install node` cannot fix it.
+- Chromium's refusal ("needs node 20 or newer") does not say which node it found.
+- Three of `node_install`'s failure branches have no test: the rollback when the last rename fails, a tarball without
+  `bin/npx`, and a node that does not run.
+- "could not be unpacked" drops tar's reason (a full `/tmp`). "does not run on this computer" gives no next step. The
+  replace notice does not say that `npm -g` packages in `~/.local/node` go too.
+
+## Defaults (coordinator)
+1. **ade owns `~/.local/node` on Linux.** Any version there other than `NODE_VERSION` is out of date. `ade doctor`
+   says so, and `ade setup --tools` replaces it after the usual yes. A node 20 or newer elsewhere on PATH is not
+   checked: ade did not put it there.
+2. **An out-of-date node still runs Chromium.** `chromium_install` keeps plain `node_ok`.
+3. **Off Linux, `~/.local/node` is not ade's** (node_install's own check). `node_path` does nothing there, so the
+   Mac's Homebrew node stays first.
+4. **bun's same gap is out of scope.** It gets its own story if wanted.
+
+## The change (ade; lines at a325b55)
+### 1. An out-of-date `~/.local/node` counts as missing (Default 1)
+`ade:4942-4943`
+```
+tool_present() { case "$1" in poppler) command -v pdftotext && command -v pdftoppm ;; node) node_ok ;;
+  chromium) shot_py chromium ;; *) tool_bin "$1" ;; esac > /dev/null 2>&1; }
+```
+```diff
+-tool_present() { case "$1" in poppler) command -v pdftotext && command -v pdftoppm ;; node) node_ok ;;
++tool_present() { case "$1" in poppler) command -v pdftotext && command -v pdftoppm ;; node) node_ok && ! node_stale ;;
+   chromium) shot_py chromium ;; *) tool_bin "$1" ;; esac > /dev/null 2>&1; }
+```
+`ade:5028-5032`
+```
+node_ok() {   # npx on PATH, and node NODE_MIN or newer
+  local v; command -v npx > /dev/null 2>&1 || return 1
+  v="$(node -p 'process.versions.node.split(".")[0]' 2> /dev/null < /dev/null)"
+  matches "$v" '^[0-9]+$' && [ "$v" -ge "$NODE_MIN" ]
+}
+```
+```diff
+ node_ok() {   # npx on PATH, and node NODE_MIN or newer
+   local v; command -v npx > /dev/null 2>&1 || return 1
+   v="$(node -p 'process.versions.node.split(".")[0]' 2> /dev/null < /dev/null)"
+   matches "$v" '^[0-9]+$' && [ "$v" -ge "$NODE_MIN" ]
+ }
++# node_stale (Linux): ~/.local/node holds a node that is not NODE_VERSION (ade owns that folder; A54)
++node_local_v() { "$HOME/.local/node/bin/node" --version 2> /dev/null < /dev/null; }
++node_stale() { [ "$(uname -s 2> /dev/null)" = Linux ] && [ -x "$HOME/.local/node/bin/node" ] && [ "$(node_local_v)" != "v$NODE_VERSION" ]; }
+```
+`ade:4964-4966` (`tools_report`, the doctor's row)
+```
+  for t in $REQUIRED_TOOLS $EXTRA_TOOLS; do
+    if tool_present "$t"; then printf '  %-8s installed\n' "$t"; else printf '  %-8s missing (%s)\n' "$t" "$(tool_what "$t")"; fi
+  done
+```
+```diff
+   for t in $REQUIRED_TOOLS $EXTRA_TOOLS; do
+-    if tool_present "$t"; then printf '  %-8s installed\n' "$t"; else printf '  %-8s missing (%s)\n' "$t" "$(tool_what "$t")"; fi
++    if tool_present "$t"; then printf '  %-8s installed\n' "$t"
++    elif [ "$t" = node ] && node_ok; then printf '  %-8s out of date (%s in ~/.local/node; ade setup --tools puts in v%s)\n' node "$(node_local_v)" "$NODE_VERSION"
++    else printf '  %-8s missing (%s)\n' "$t" "$(tool_what "$t")"; fi
+   done
+```
+
+### 2. `node_path` only on Linux (Default 3)
+`ade:5035-5039`
+```
+node_path() {
+  [ -x "$HOME/.local/node/bin/node" ] || return 0
+  case "$PATH" in "$HOME/.local/node/bin:"*) return 0 ;; esac
+  PATH="$HOME/.local/node/bin:$PATH"; export PATH; hash -r
+}
+```
+```diff
+ node_path() {
++  [ "$(uname -s 2> /dev/null)" = Linux ] || return 0   # ade puts node there only on Linux (node_install); elsewhere it is not ade's
+   [ -x "$HOME/.local/node/bin/node" ] || return 0
+```
+
+### 3. Chromium's refusal names the node it found
+`ade:5003`
+```
+  node_ok || { echo "chromium: needs node $NODE_MIN or newer (with npx) first; then ade setup --tools"; return 1; }
+```
+```diff
+-  node_ok || { echo "chromium: needs node $NODE_MIN or newer (with npx) first; then ade setup --tools"; return 1; }
++  node_ok || { echo "chromium: needs node $NODE_MIN or newer (with npx) first; found $(node_found); then ade setup --tools"; return 1; }
+```
+```diff
++# node_found: the node on PATH, for a message: "v18.19.1 at /usr/bin/node", "no node", plus ", no npx"
++node_found() { local n; n="$(command -v node 2> /dev/null)"
++  if [ -n "$n" ]; then printf '%s at %s' "$(node --version 2> /dev/null < /dev/null || echo "a node that does not run")" "$n"; else printf 'no node'; fi
++  command -v npx > /dev/null 2>&1 || printf ', no npx'; }
+```
+
+### 4. Three messages say why and what next
+`ade:5081`
+```
+  { [ ! -e "$HOME/.local/node" ] && [ ! -L "$HOME/.local/node" ]; } || echo "The node now in ~/.local/node is replaced."
+```
+```diff
+-  { [ ! -e "$HOME/.local/node" ] && [ ! -L "$HOME/.local/node" ]; } || echo "The node now in ~/.local/node is replaced."
++  { [ ! -e "$HOME/.local/node" ] && [ ! -L "$HOME/.local/node" ]; } || echo "The node now in ~/.local/node is replaced, with any npm -g packages in it."
+```
+`ade:5088`
+```
+  elif ! { mkdir "$tmp/u" && tar -xzf "$tmp/node.tar.gz" -C "$tmp/u" --no-same-owner; } < /dev/null > /dev/null 2>&1; then why="$tar could not be unpacked"
+```
+```diff
+-  elif ! { mkdir "$tmp/u" && tar -xzf "$tmp/node.tar.gz" -C "$tmp/u" --no-same-owner; } < /dev/null > /dev/null 2>&1; then why="$tar could not be unpacked"
++  elif ! { mkdir "$tmp/u" && tar -xzf "$tmp/node.tar.gz" -C "$tmp/u" --no-same-owner; } < /dev/null > /dev/null 2> "$tmp/tar.err"; then
++    why="$tar could not be unpacked ($(plain "$(tail -1 "$tmp/tar.err" 2> /dev/null)"))"
+```
+`ade:5090`
+```
+  elif [ "$("$tmp/u/$top/bin/node" --version 2> /dev/null < /dev/null)" != "v$NODE_VERSION" ]; then why="node $NODE_VERSION does not run on this computer"
+```
+```diff
+-  elif [ "$("$tmp/u/$top/bin/node" --version 2> /dev/null < /dev/null)" != "v$NODE_VERSION" ]; then why="node $NODE_VERSION does not run on this computer"
++  elif [ "$("$tmp/u/$top/bin/node" --version 2> /dev/null < /dev/null)" != "v$NODE_VERSION" ]; then why="node $NODE_VERSION does not run on this computer; get node $NODE_MIN or newer from https://nodejs.org/en/download"
+```
+
+### 5. Tests for the untested branches
+`ade:5059-5062` (`node_place`'s rollback) and `ade:5089-5090` have no test today.
+```
+  if ! mv -- "$d/node.ade-new" "$d/node" 2> /dev/null; then
+    { [ ! -e "$d/node.ade-old" ] && [ ! -L "$d/node.ade-old" ]; } || mv -- "$d/node.ade-old" "$d/node"
+    rm -rf -- "$d/node.ade-new"; return 1
+  fi
+```
+New tests go after `node_from_nodejs_org` (`tests/test_setup.sh:635`) and join `ALL` (`:677`). A sketch, using A53's
+`browser_world`, `node_fakes`, `node_ade`, `brn` and `sha`:
+```diff
++node_place_rollback() {   # A54 AC4: the last rename fails: the old ~/.local/node back in place, nothing beside it
++  browser_world nonode; node_fakes; node_ade "$T/ade-node" "$NODE_X64" "$NODE_ARM64"
++  mkdir -p "$HOME/.local/node/bin"; printf '#!/bin/bash\n[ "${1:-}" != -p ] || echo 18\n' > "$HOME/.local/node/bin/node"
++  chmod +x "$HOME/.local/node/bin/node"; : > "$HOME/.local/node/old-one"
++  # a mv that refuses node.ade-new -> node only (ade calls mv -- <from> <to>)
++  printf '#!/bin/bash\n[ "$2" = "%s" ] && [ "$3" = "%s" ] && exit 1\nexec /bin/mv "$@"\n' \
++    "$HOME/.local/node.ade-new" "$HOME/.local/node" > "$F/mv"; chmod +x "$F/mv"
++  FAKE_NODE=18 FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 1 "the rename fails: exit 1"
++  assert_contains "$T/out" "node: ade could not write ~/.local/node; nothing installed" "says so"
++  [ -e "$HOME/.local/node/old-one" ] || fail "the old one back in place"
++  assert_eq "$(ls -A "$HOME/.local" | grep node)" node "nothing left beside it"; rm -f "$F/mv"
++}
++node_unpack_checks() {   # A54 AC5: no bin/npx, or a node that does not run: nothing installed, said why
++  local d="$T/repack"
++  browser_world nonode; node_fakes; rm -rf "$d"; mkdir -p "$d"
++  tar -xzf "${NODE_TGZ}-x64.tar.gz" -C "$d"; rm "$d/node-v$NODE_V-linux-x64/bin/npx"
++  tar -czf "${NODE_TGZ}-x64.tar.gz" -C "$d" "node-v$NODE_V-linux-x64"; node_ade "$T/ade-node" "$(sha "${NODE_TGZ}-x64.tar.gz")" "$NODE_ARM64"
++  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 1 "no bin/npx: exit 1"
++  assert_contains "$T/out" "node: node-v$NODE_V-linux-x64.tar.gz has no bin/node or bin/npx; nothing installed" "no bin/npx: says so"
++  ! [ -e "$HOME/.local/node" ] || fail "no bin/npx: nothing installed"
++  browser_world nonode; node_fakes; rm -rf "$d"; mkdir -p "$d"
++  tar -xzf "${NODE_TGZ}-arm64.tar.gz" -C "$d"; printf '#!/bin/bash\necho v0.0.0\n' > "$d/node-v$NODE_V-linux-arm64/bin/node"
++  tar -czf "${NODE_TGZ}-arm64.tar.gz" -C "$d" "node-v$NODE_V-linux-arm64"; node_ade "$T/ade-node" "$NODE_X64" "$(sha "${NODE_TGZ}-arm64.tar.gz")"
++  FAKE_OS=Linux FAKE_CPU=aarch64 brn "y\n" setup --tools; assert_eq "$?" 1 "a node that does not run: exit 1"
++  assert_contains "$T/out" "does not run on this computer; get node 20 or newer from https://nodejs.org/en/download" "does not run: says what next"
++  ! [ -e "$HOME/.local/node" ] || fail "does not run: nothing installed"
++}
+```
+`tests/test_setup.sh:620-621` (`node_path`'s test today sets no OS; it becomes Linux, and a Mac case joins it)
+```
+  FAKE_NODE=18 brp doctor; grep -q '^  node     installed$' "$T/out" || { cat "$T/out"; fail "node_path: ~/.local/node's node counts"; }
+  assert_contains "$T/out" "hub doctor node=$HOME/.local/node/bin/node" "node_path: what ade runs finds it first"
+```
+```diff
+-  FAKE_NODE=18 brp doctor; grep -q '^  node     installed$' "$T/out" || { cat "$T/out"; fail "node_path: ~/.local/node's node counts"; }
++  FAKE_NODE=18 FAKE_OS=Linux brp doctor; grep -q '^  node     installed$' "$T/out" || { cat "$T/out"; fail "node_path: ~/.local/node's node counts"; }
+   assert_contains "$T/out" "hub doctor node=$HOME/.local/node/bin/node" "node_path: what ade runs finds it first"
+```
+`tests/test_setup.sh:631` (the cut-off test now sees tar's reason)
+```
+  assert_contains "$T/out" "node: node-v$NODE_V-linux-x64.tar.gz could not be unpacked; nothing installed" "says so"
+```
+```diff
+-  assert_contains "$T/out" "node: node-v$NODE_V-linux-x64.tar.gz could not be unpacked; nothing installed" "says so"
++  assert_contains "$T/out" "node: node-v$NODE_V-linux-x64.tar.gz could not be unpacked (" "says so, with tar's reason"
+```
+
+## Acceptance criteria (`tests/test_setup.sh`; `uname`, `npx` and `apt-get` stubbed in fakebin, as in A53)
+1. **node_stale**: on Linux, a `~/.local/node` whose node answers `v24.0.0` makes `ade doctor` print
+   `node     out of date (v24.0.0 in ~/.local/node; ade setup --tools puts in v24.22.3)`, and `ade setup --tools`
+   offers the pinned tarball and replaces it after a yes. A `~/.local/node` with `v24.22.3` is `installed` and nothing
+   is downloaded. A node 22 elsewhere on PATH, with no `~/.local/node`, is `installed`. On the Mac nothing is out of
+   date. An out-of-date node does not stop Chromium.
+2. **node_path_linux_only**: on Linux, `~/.local/node/bin` comes first in what ade runs (A53's test, now with
+   `FAKE_OS=Linux`). On Darwin, with the same `~/.local/node`, the hub's `bin/doctor` finds the fakebin's node, not
+   `~/.local/node`'s.
+3. **chromium_names_node**: with node 18 at a known path, the refusal reads `found v18.… at <that path>`; with no
+   node, `found no node`; with node but no npx, the line ends `, no npx`. npx does not run in any of them. (The fake
+   node in `tests/helpers.sh:133` answers only `-p` today; it answers `--version` too.)
+4. **node_place_rollback**: when the last rename fails, the old `~/.local/node` is back in place, nothing else named
+   `node*` is left in `~/.local`, the output says `node: ade could not write ~/.local/node; nothing installed`, and
+   the exit is 1.
+5. **node_unpack_checks**: a tarball without `bin/npx`, and a node that answers another version, each install
+   nothing, say why (`has no bin/node or bin/npx`; `does not run on this computer; get node 20 or newer from
+   https://nodejs.org/en/download`) and exit 1.
+6. **node_messages**: a cut-off tarball's message carries tar's last line in brackets (`could not be unpacked (`),
+   and replacing an existing `~/.local/node` says `with any npm -g packages in it` before the question.
+
+Each test must fail before its code exists; the builder shows that.
+
+## Out of scope
+- bun's same gap (a new pin never reaches a machine that has bun). A separate story if wanted.
+- The hub (ade-brain): the systemd PATH and `bin/server`'s node are story V7 there.
+- A cut between `node_place`'s two renames, and two `ade setup` runs at once (no lock). The review listed them with no
+  change: the next setup puts a node in; each run needs a typed yes.
+- `PLAYWRIGHT_BROWSERS_PATH=0` (`shot_py` is older than A53).
+
+## Notes
+- Outside check (high risk): the reviewer's full `bash tests/run.sh`, then the owner's run on the Fly machine:
+  `ade doctor` with the A53 node shows `installed`; after editing `NODE_VERSION` in a copy, `out of date`.
+- Assumption: a version in `~/.local/node` newer than the pin is also replaced (Default 1). ade alone writes there.
+- Story format: the source and a diff per change, per the owner's standing rule, as A53 does.
+
+## References
+- review — https://claude.ai/artifact/UN7AavacSj9UTrwKSCistV, items 2 to 6
+- story — docs/stories/A53-ade-setup-installs-the-agents-browser.md (on branch `a53-chromium`)
+- contract — .ade/context/browser-pin.md (on branch `a53-chromium`)
