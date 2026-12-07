@@ -242,6 +242,36 @@ The reviewer's gate on 8986b61 was green (28 ok, EXIT=0, 1627 s), but F1 was mat
 - F4: README.md:175-177: an old `~/.local/node` is `out of date` and replaced after a yes (its `npm -g` packages
   go with it); `ade` puts `~/.local/node/bin` first on PATH on Linux. README.md joins the files this story changes.
 
+## Second fix round (2026-12-07)
+The owner's choice A (2026-12-07): one more fix round for the reviewer's material finding on 079883e, then a new gate.
+- Finding: on a full disk, `ade setup --tools` says `node-v24.22.3-linux-x64.tar.gz could not be unpacked (tar gave no
+  reason)`. tar's error goes to `$tmp/tar.err`, on that same full disk, so the file stays empty.
+- The change: tar's stderr is captured in memory, not in a file, and tar runs with `LC_ALL=C`, so its closing line is
+  one ade knows (a translated GNU tar ends `tar: Beende mit Fehlerstatus aufgrund vorheriger Fehler`).
+
+`ade:5099-5101` (at 079883e)
+```
+  elif ! { mkdir "$tmp/u" && tar -xzf "$tmp/node.tar.gz" -C "$tmp/u" --no-same-owner; } < /dev/null > /dev/null 2> "$tmp/tar.err"; then
+    r="$(grep -vF -e 'Exiting with failure status' -e 'Error is not recoverable' -e 'Error exit delayed' "$tmp/tar.err" 2> /dev/null | tail -1)"
+    why="$tar could not be unpacked ($(plain "${r:-tar gave no reason}"))"
+```
+```diff
+-  elif ! { mkdir "$tmp/u" && tar -xzf "$tmp/node.tar.gz" -C "$tmp/u" --no-same-owner; } < /dev/null > /dev/null 2> "$tmp/tar.err"; then
+-    r="$(grep -vF -e 'Exiting with failure status' -e 'Error is not recoverable' -e 'Error exit delayed' "$tmp/tar.err" 2> /dev/null | tail -1)"
++  elif ! r="$( { mkdir "$tmp/u" && LC_ALL=C tar -xzf "$tmp/node.tar.gz" -C "$tmp/u" --no-same-owner; } 2>&1 < /dev/null > /dev/null )"; then
++    r="$(printf '%s\n' "$r" | grep -vF -e 'Exiting with failure status' -e 'Error is not recoverable' -e 'Error exit delayed' | tail -1)"
+     why="$tar could not be unpacked ($(plain "${r:-tar gave no reason}"))"
+```
+AC6 gains **node_tar_reason** (`tests/test_setup.sh`, beside node_messages), four fake tars that fail the unpack:
+1. A full disk: the fake says why only when its stderr is not a regular file (`[ -f /dev/stderr ]`). The message
+   carries `(tar: node-v1/lib/a: Cannot write: No space left on device)`.
+2. bsdtar: a reason, then `tar: Error exit delayed from previous errors.` last. The message carries the reason.
+3. Control bytes (ESC]0;x BEL) in the reason: dropped (`plain`).
+4. A translated tar (LC_ALL not C): the message carries the reason, not the translated closing line.
+
+Cases 1 and 4 fail on 079883e. Cases 2 and 3 pass there (079883e already drops `Error exit delayed` and calls
+`plain`); they catch those being dropped.
+
 ## References
 - review — https://claude.ai/artifact/UN7AavacSj9UTrwKSCistV, items 2 to 6
 - story — docs/stories/A53-ade-setup-installs-the-agents-browser.md (on branch `a53-chromium`)

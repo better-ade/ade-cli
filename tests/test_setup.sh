@@ -742,6 +742,29 @@ node_messages() {   # A54 AC6: a failed unpack says tar's reason, never its clos
   printf '#!/bin/bash\ncase " $* " in *" -xzf "*"/node.tar.gz "*) exit 2 ;; esac\nexec "%s" "$@"\n' "$(command -v tar)" > "$F/tar"
   FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_contains "$T/out" "could not be unpacked (tar gave no reason); nothing installed" "a silent tar"
 }
+tar_fails() {   # a fake tar: unpacking node.tar.gz runs $1 (bash) and exits 2; any other call is the real tar
+  printf '#!/bin/bash\ncase " $* " in *" -xzf "*"/node.tar.gz "*) %s; exit 2 ;; esac\nexec "%s" "$@"\n' "$1" "$(command -v tar)" > "$F/tar"; chmod +x "$F/tar"
+}
+node_tar_reason() {   # A54 AC6 (second fix round): tar's reason on a full disk, after bsdtar's closing line, without control bytes, and in any locale
+  local full="could not be unpacked (tar: node-v1/lib/a: Cannot write: No space left on device); nothing installed"
+  browser_world nonode; node_fakes; node_ade "$T/ade-node" "$NODE_X64" "$NODE_ARM64"
+  # a full disk: a file there cannot take tar's error, so this tar says why only when its stderr is not a regular file
+  tar_fails '[ -f /dev/stderr ] || echo "tar: node-v1/lib/a: Cannot write: No space left on device" >&2'
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 1 "a full disk: exit 1"
+  assert_contains "$T/out" "$full" "a full disk: tar's reason, not a file on that disk"
+  # bsdtar: a real reason, then its closing line last
+  tar_fails 'printf "tar: node-v1/lib/a: Write failed\ntar: Error exit delayed from previous errors.\n" >&2'
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools
+  assert_contains "$T/out" "could not be unpacked (tar: node-v1/lib/a: Write failed); nothing installed" "bsdtar: the reason, not Error exit delayed"
+  # control bytes in the reason (a terminal title, a bell): dropped
+  tar_fails 'printf "tar: node-v1/lib/a: \033]0;x\007Cannot write: No space left on device\n" >&2'
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools
+  assert_contains "$T/out" "could not be unpacked (tar: node-v1/lib/a: ]0;xCannot write: No space left on device); nothing installed" "control bytes dropped"
+  # a translated tar: its closing line is one ade knows only when LC_ALL is C
+  tar_fails 'echo "tar: node-v1/lib/a: Cannot write: No space left on device" >&2; if [ "${LC_ALL:-}" = C ]; then echo "tar: Exiting with failure status due to previous errors" >&2; else echo "tar: Beende mit Fehlerstatus aufgrund vorheriger Fehler" >&2; fi'
+  (unset LC_ALL; FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools)
+  assert_contains "$T/out" "$full" "LC_ALL=C: the reason, not a translated closing line"
+}
 
 chromium_after_node() {   # A53 AC8: one ade setup --tools run installs node, then Chromium
   local os want inst run
@@ -783,6 +806,6 @@ readme_pin() {   # A53 AC1: the README names the pins in ade: the Playwright MCP
   n="$(sed -n 's/^NODE_VERSION="\(.*\)"$/\1/p' "$ADE")"; [ -n "$n" ] || fail "the node pin"; grep -qF "node $n" "$REPO/README.md" || fail "README names node $n"
 }
 
-ALL="chromium_mac chromium_ubuntu chromium_other_os chromium_arch chromium_present chromium_no node_required node_too_old node_from_nodejs_org node_stale node_path_linux_only chromium_names_node node_place_rollback node_unpack_checks node_messages chromium_after_node chromium_not_from_cwd chromium_install_fails readme_pin diagrams_setup check_matches_work live_limit live_not_signed_in live_other_error live_go_on live_hostile sign_in_fails key_store_fails telegram_fails live_test_temp_safety exported_names_cleared ready_whole_line top_keeps_allowed failed_asks_key_again guided_default_mode other_hub_errors_pass reasons_scrubbed gemini_account hidden_on_a_pty installer_asks_first account_signin key_only_on_stdin glm_needs_live_check hub_when_missing guided_session check_changes_nothing top_first_only_one focus_multi_live_tests no_gpt_or_codex telegram_step test_reruns"
+ALL="chromium_mac chromium_ubuntu chromium_other_os chromium_arch chromium_present chromium_no node_required node_too_old node_from_nodejs_org node_stale node_path_linux_only chromium_names_node node_place_rollback node_unpack_checks node_messages node_tar_reason chromium_after_node chromium_not_from_cwd chromium_install_fails readme_pin diagrams_setup check_matches_work live_limit live_not_signed_in live_other_error live_go_on live_hostile sign_in_fails key_store_fails telegram_fails live_test_temp_safety exported_names_cleared ready_whole_line top_keeps_allowed failed_asks_key_again guided_default_mode other_hub_errors_pass reasons_scrubbed gemini_account hidden_on_a_pty installer_asks_first account_signin key_only_on_stdin glm_needs_live_check hub_when_missing guided_session check_changes_nothing top_first_only_one focus_multi_live_tests no_gpt_or_codex telegram_step test_reruns"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok

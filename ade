@@ -5096,8 +5096,8 @@ node_install() {
   if ! bun_get "$NODE_DIST/v$NODE_VERSION/$tar" "$tmp/node.tar.gz"; then
     why="the download of $tar did not finish ($(plain "$(tail -1 "$tmp/node.tar.gz.err" 2> /dev/null)"))"
   elif [ "$(sha256_of "$tmp/node.tar.gz" 2> /dev/null)" != "$want" ]; then why="$tar does not match its pinned sha256"
-  elif ! { mkdir "$tmp/u" && tar -xzf "$tmp/node.tar.gz" -C "$tmp/u" --no-same-owner; } < /dev/null > /dev/null 2> "$tmp/tar.err"; then
-    r="$(grep -vF -e 'Exiting with failure status' -e 'Error is not recoverable' -e 'Error exit delayed' "$tmp/tar.err" 2> /dev/null | tail -1)"
+  elif ! r="$( { mkdir "$tmp/u" && LC_ALL=C tar -xzf "$tmp/node.tar.gz" -C "$tmp/u" --no-same-owner; } 2>&1 < /dev/null > /dev/null )"; then
+    r="$(printf '%s\n' "$r" | grep -vF -e 'Exiting with failure status' -e 'Error is not recoverable' -e 'Error exit delayed' | tail -1)"
     why="$tar could not be unpacked ($(plain "${r:-tar gave no reason}"))"
   elif ! [ -x "$tmp/u/$top/bin/node" ] || ! [ -x "$tmp/u/$top/bin/npx" ]; then why="$tar has no bin/node or bin/npx"
   elif [ "$("$tmp/u/$top/bin/node" --version 2> /dev/null < /dev/null)" != "v$NODE_VERSION" ]; then why="node $NODE_VERSION does not run on this computer; get node $NODE_MIN or newer from https://nodejs.org/en/download"
