@@ -4967,7 +4967,7 @@ clip_copy() {   # <path>: onto the clipboard on stdin (clip_cmd), shell-quoted u
 REQUIRED_TOOLS="git python3 curl tmux gh gitleaks bun node chromium"   # curl before bun (A22); node before chromium (A53)
 EXTRA_TOOLS="yazi bat glow poppler chafa code"
 tool_bin() { local c; for c in "$1" $([ "$1" = bat ] && echo batcat); do command -v "$c" 2> /dev/null && return 0; done; return 1; }   # Ubuntu names bat batcat
-tool_present() { case "$1" in poppler) command -v pdftotext && command -v pdftoppm ;; node) node_ok ;;
+tool_present() { case "$1" in poppler) command -v pdftotext && command -v pdftoppm ;; node) node_ok && ! node_stale ;;
   chromium) shot_py chromium ;; *) tool_bin "$1" ;; esac > /dev/null 2>&1; }
 tools_missing() { local t out=""; for t in "$@"; do tool_present "$t" || out="${out:+$out }$t"; done; echo "$out"; }
 tool_what() {
@@ -4987,10 +4987,12 @@ tool_pkg() { case "$1:$2" in brew:python3) echo python ;; brew:code) echo visual
 tool_page() {   # <tool>: where to get a tool apt does not have
   case "$1" in yazi) echo "https://github.com/sxyazi/yazi/releases (ade works without it)" ;; glow) echo "https://github.com/charmbracelet/glow/releases (ade works without it)" ;; esac
 }
-tools_report() {   # ade doctor: each tool, installed or missing
+tools_report() {   # ade doctor: each tool, installed or missing (node: out of date, A54)
   local t; echo "ade tools:"
   for t in $REQUIRED_TOOLS $EXTRA_TOOLS; do
-    if tool_present "$t"; then printf '  %-8s installed\n' "$t"; else printf '  %-8s missing (%s)\n' "$t" "$(tool_what "$t")"; fi
+    if tool_present "$t"; then printf '  %-8s installed\n' "$t"
+    elif [ "$t" = node ] && node_ok; then printf '  %-8s out of date (%s in ~/.local/node; ade setup --tools puts in v%s)\n' node "$(plain "$(node_local_v)")" "$NODE_VERSION"
+    else printf '  %-8s missing (%s)\n' "$t" "$(tool_what "$t")"; fi
   done
   # story U6: the diagram drawer (mermaid), pinned by its sha256; ade setup --diagrams fetches it
   if mermaid_present; then printf '  %-8s installed\n' mermaid
@@ -5028,7 +5030,7 @@ chromium_install() {   # 1 = not installed
   elif [ "$(uname 2> /dev/null)" = Linux ] && command -v apt-get > /dev/null 2>&1; then cmd="npx -y $BROWSER_MCP_PKG install-browser --with-deps chromium"
   else echo "chromium: ade installs it on macOS and Ubuntu; here, run: $cmd"; return 1; fi
   case "$(uname -m 2> /dev/null)" in x86_64|amd64|arm64|aarch64) ;; *) echo "chromium: Playwright has no Chromium for $(uname -m 2> /dev/null)"; return 1 ;; esac
-  node_ok || { echo "chromium: needs node $NODE_MIN or newer (with npx) first; then ade setup --tools"; return 1; }
+  node_ok || { echo "chromium: needs node $NODE_MIN or newer (with npx) first; found $(node_found); then ade setup --tools"; return 1; }
   if agent_context; then echo "ade installs nothing from an agent session; run it yourself at a terminal: $cmd"; return 1; fi
   { [ -t 0 ] && : < /dev/tty; } 2> /dev/null || { echo "to install Chromium, run at a terminal: $cmd (or ade setup --tools)"; return 1; }
   tty_confirm "Install Chromium for the agents' browser (about 150 MB)? This runs: $cmd" || { echo "nothing installed (later: ade setup --tools)"; return 1; }
@@ -5058,9 +5060,18 @@ node_ok() {   # npx on PATH, and node NODE_MIN or newer
   v="$(node -p 'process.versions.node.split(".")[0]' 2> /dev/null < /dev/null)"
   matches "$v" '^[0-9]+$' && [ "$v" -ge "$NODE_MIN" ]
 }
-# node_path, on every ade run: the node in ~/.local/node (node_install's) comes first on PATH, for ade and what it runs
-# (the hub's scripts), ahead of an older node elsewhere; unlike bun_path, which leaves a bun already on PATH alone
+# node_stale (Linux): ~/.local/node holds a node that is not NODE_VERSION (ade owns that folder; A54)
+node_local_v() { "$HOME/.local/node/bin/node" --version 2> /dev/null < /dev/null; }
+node_stale() { [ "$(uname -s 2> /dev/null)" = Linux ] && [ -x "$HOME/.local/node/bin/node" ] && [ "$(node_local_v)" != "v$NODE_VERSION" ]; }
+# node_found: the node on PATH, for a message: "v18.19.1 at /usr/bin/node", "no node", plus ", no npx"
+node_found() { local n; n="$(command -v node 2> /dev/null)"
+  if [ -n "$n" ]; then printf '%s at %s' "$(plain "$(node --version 2> /dev/null < /dev/null || echo "a node that does not run")")" "$n"; else printf 'no node'; fi
+  command -v npx > /dev/null 2>&1 || printf ', no npx'; }
+# node_path, on every ade run on Linux: the node in ~/.local/node (node_install's) comes first on PATH, for ade and
+# what it runs (the hub's scripts), ahead of an older node elsewhere; unlike bun_path, which leaves a bun already on
+# PATH alone
 node_path() {
+  [ "$(uname -s 2> /dev/null)" = Linux ] || return 0   # ade puts node there only on Linux (node_install); elsewhere it is not ade's
   [ -x "$HOME/.local/node/bin/node" ] || return 0
   case "$PATH" in "$HOME/.local/node/bin:"*) return 0 ;; esac
   PATH="$HOME/.local/node/bin:$PATH"; export PATH; hash -r
@@ -5093,7 +5104,7 @@ node_place() {
 # node_install (Linux): the pinned node from nodejs.org, after a yes typed at a terminal, as bun_install asks (never
 # piped, without a terminal, or from an agent session). 0 = installed; 1 = not (said why)
 node_install() {
-  local cpu want tar top tmp why=""
+  local cpu want tar top tmp why="" r
   if [ "$(uname -s 2> /dev/null)" != Linux ]; then
     echo "node: ade installs it on macOS (Homebrew) and Linux; get node $NODE_MIN or newer from https://nodejs.org/en/download"; return 1
   fi
@@ -5106,16 +5117,18 @@ node_install() {
   # shellcheck disable=SC2088  # a literal ~ for the person to read
   echo "checks its pinned sha256 and puts it in ~/.local/node. apt is not used, and no script is run."
   # shellcheck disable=SC2088
-  { [ ! -e "$HOME/.local/node" ] && [ ! -L "$HOME/.local/node" ]; } || echo "The node now in ~/.local/node is replaced."
+  { [ ! -e "$HOME/.local/node" ] && [ ! -L "$HOME/.local/node" ]; } || echo "The node now in ~/.local/node is replaced, with any npm -g packages in it."
   tty_confirm "Install node now?" || { echo "nothing installed (later: ade setup --tools)"; return 1; }
   echo "downloading node $NODE_VERSION from nodejs.org"
   tmp="$(mk_tmp)" || { echo "node: ade could not make a temp folder for the download; nothing installed"; return 1; }
   if ! bun_get "$NODE_DIST/v$NODE_VERSION/$tar" "$tmp/node.tar.gz"; then
     why="the download of $tar did not finish ($(plain "$(tail -1 "$tmp/node.tar.gz.err" 2> /dev/null)"))"
   elif [ "$(sha256_of "$tmp/node.tar.gz" 2> /dev/null)" != "$want" ]; then why="$tar does not match its pinned sha256"
-  elif ! { mkdir "$tmp/u" && tar -xzf "$tmp/node.tar.gz" -C "$tmp/u" --no-same-owner; } < /dev/null > /dev/null 2>&1; then why="$tar could not be unpacked"
+  elif ! r="$( { mkdir "$tmp/u" && LC_ALL=C tar -xzf "$tmp/node.tar.gz" -C "$tmp/u" --no-same-owner; } 2>&1 < /dev/null > /dev/null )"; then
+    r="$(printf '%s\n' "$r" | grep -vF -e 'Exiting with failure status' -e 'Error is not recoverable' -e 'Error exit delayed' | tail -1)"
+    why="$tar could not be unpacked ($(plain "${r:-tar gave no reason}"))"
   elif ! [ -x "$tmp/u/$top/bin/node" ] || ! [ -x "$tmp/u/$top/bin/npx" ]; then why="$tar has no bin/node or bin/npx"
-  elif [ "$("$tmp/u/$top/bin/node" --version 2> /dev/null < /dev/null)" != "v$NODE_VERSION" ]; then why="node $NODE_VERSION does not run on this computer"
+  elif [ "$("$tmp/u/$top/bin/node" --version 2> /dev/null < /dev/null)" != "v$NODE_VERSION" ]; then why="node $NODE_VERSION does not run on this computer; get node $NODE_MIN or newer from https://nodejs.org/en/download"
   elif ! node_place "$tmp/u/$top"; then why="ade could not write ~/.local/node"
   fi
   rm_tmp "$tmp"

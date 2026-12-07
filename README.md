@@ -173,9 +173,10 @@ node (20 or newer, with npx) runs the agents' browser; the pinned Playwright nee
 `node`. On Linux `ade` never uses apt's node (12 on Ubuntu 22.04, 18 on 24.04): after its own yes it downloads
 node 24.22.3 for your CPU (x64 or arm64) from [nodejs.org](https://nodejs.org/dist/), checks the `.tar.gz` against the
 sha256 pinned in `ade`, and unpacks it into `~/.local/node`; a mismatch or another CPU installs nothing. A
-`~/.local/node` already there is replaced only once the new one is in place. `ade` puts `~/.local/node/bin` first on
-PATH for itself and the hub commands it runs, and adds one marked line to the same start file as bun's, once; open a
-new terminal, and restart `ade ui`, to use it there. The version is the ADE Computer's too.
+`~/.local/node` with another version is `out of date` in `ade doctor`; `ade setup --tools` replaces it after a yes
+(its `npm -g` packages go with it), only once the new one is in place. On Linux `ade` puts `~/.local/node/bin` first
+on PATH for itself and the hub commands it runs, and adds one marked line to the same start file as bun's, once; open
+a new terminal, and restart `ade ui`, to use it there. The version is the ADE Computer's too.
 
 Chromium is the agents' browser (the Playwright MCP) and the browser of `ade shot url`. It is required
 ([A53](docs/stories/A53-ade-setup-installs-the-agents-browser.md)): after node, and after its own yes (about 150 MB),
