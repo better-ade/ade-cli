@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.22
+- `ade claude` goes on where it stopped (A52): at the hub root it resumes the main session's last conversation
+  (`.local/root-session`) instead of starting a blank one. `ade claude --new` starts a new one.
+- `ade setup` installs the agents' browser (A53): Playwright's Chromium, from the pinned Playwright MCP, after an OS
+  check and a yes at a terminal. node and chromium are required tools; `ade doctor` lists them. On Linux node 24
+  comes from nodejs.org, its sha256 pinned in `ade`, into `~/.local/node`, never apt's.
+- ade's node updates with its pin, and every node failure says why (A54): a later pin reaches `~/.local/node`, a
+  Mac's old `~/.local/node` no longer goes ahead of Homebrew's, and "could not be unpacked" gives tar's reason.
+
 ## 0.2.21
 - `ade setup --telegram` says when the bot dropped from a running session (A51): paired, with the session running but
   its bot not connected, setup asked you again to open a second window and start the session. It now shows a restart
