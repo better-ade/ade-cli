@@ -276,3 +276,78 @@ Cases 1 and 4 fail on 079883e. Cases 2 and 3 pass there (079883e already drops `
 - review — https://claude.ai/artifact/UN7AavacSj9UTrwKSCistV, items 2 to 6
 - story — docs/stories/A53-ade-setup-installs-the-agents-browser.md (on branch `a53-chromium`)
 - contract — .ade/context/browser-pin.md (on branch `a53-chromium`)
+
+## Verification
+The reviewer's gate after the second fix round, 2026-12-07, on e653f87 (base 185c58b), branch `a54-node-updates`, a
+clean tree, started once no other suite ran. High risk: the build's thorough review, one adversarial pass, and two
+fix rounds (the second by the owner's choice A); this gate reviewed the second round.
+
+A real full disk: a 2 MB RAM disk (hdiutil, HFS+) as TMPDIR, the fake x64 tarball padded with 8 MB of zeros and its
+sha256 pinned, then `ade setup --tools` and a yes (macOS bsdtar). On 079883e: `could not be unpacked (tar gave no
+reason)`. On e653f87, exit 1:
+```
+node: node-v24.22.3-linux-x64.tar.gz could not be unpacked (node-v24.22.3-linux-x64/bin/npm: Failed to create dir 'node-v24.22.3-linux-x64/bin': No space left on device); nothing installed
+```
+The disk was empty afterwards; it was detached.
+
+`bash tests/lint.sh`: "lint: ok (and a planted warning fails)", exit 0 (shellcheck 0.11.0). gitleaks 8.30.1 on
+185c58b..e653f87: "3 commits scanned", "no leaks found", exit 0. No AI attribution in the three commits.
+
+`bash tests/run.sh`, run by the reviewer (never the builder), twice:
+- Run 1 (09:01:55, 2051 s): EXIT=1, 27 of 28 ok. Only test_style.sh failed, at :133 "the slow step's real time":
+  the `[2/4]` step sleeps 1.2 s and must read 1.x s, and the load average was 45 (a VM at 340% CPU). A54 changes
+  neither test_style.sh nor `ade update`. test_style.sh alone afterwards: "ok", exit 0 (59 s).
+- Run 2 (09:37:21, 1887 s): EXIT=0, 28 of 28 files "ok", no FAIL line:
+```
+bash 5.3.20(1)-release (/opt/homebrew/bin/bash)
+ok    test_ade.sh
+ok    test_bun.sh
+ok    test_claude.sh
+ok    test_clean.sh
+ok    test_connect.sh
+ok    test_docs.sh
+ok    test_files.sh
+ok    test_guide.sh
+ok    test_hostile.sh
+ok    test_hub.sh
+ok    test_keys.sh
+ok    test_nohub.sh
+ok    test_orchestrator.sh
+ok    test_project.sh
+ok    test_prompts.sh
+ok    test_releases.sh
+ok    test_restore.sh
+ok    test_setup.sh
+ok    test_shot.sh
+ok    test_skills.sh
+ok    test_style.sh
+ok    test_telegram.sh
+ok    test_ubuntu.sh
+ok    test_ui.sh
+ok    test_update.sh
+ok    test_web.sh
+ok    test_work.sh
+ok    test_writes.sh
+```
+
+Review of the second round (one pass): the commit's two lines are this story's diff. The redirections run left to
+right, so tar's stderr goes to the capture and its stdout to /dev/null. `r="$(...)"` keeps the group's exit status,
+because `r` is declared `local` on its own line. Under `set -u`, `r` is set before it is read. With LC_ALL=C, gettext
+also ignores LANGUAGE. The full-disk stand-in, `[ -f /dev/stderr ]`, holds on Ubuntu: bash stats /dev/stderr, which
+is /proc/self/fd/2, the open pipe or file. A54's files from 185c58b: `ade`, README.md, tests/test_setup.sh,
+tests/helpers.sh (AC3's fake node answers `--version`), .ade/context/browser-pin.md (the contract) and this story.
+
+Mutations on scratch copies, run with node_tar_reason and node_messages: all 9 are caught. The reviewer's 5:
+- the redirections reordered (`> /dev/null 2>&1`);
+- `local r=` in the `elif`;
+- `LANG=C` for `LC_ALL=C`;
+- `head -1` for `tail -1`;
+- the filter fed an empty string.
+
+The builder's 4, re-run: tar's stderr back in a file, LC_ALL=C dropped, the `Error exit delayed` pattern dropped,
+and `plain` dropped. On 079883e, node_tar_reason fails at "a full disk".
+
+Minor follow-ups (none blocks):
+- tests/test_setup.sh:730 gets its expected reason from tar in the suite's locale, but `ade` runs tar with LC_ALL=C.
+  In a translated locale on Linux the test would fail although `ade` is right (`LC_ALL=C tar` there fixes it).
+- The stand-in assumes /dev/stderr resolves; a Linux with no /proc would not catch the stderr file coming back.
