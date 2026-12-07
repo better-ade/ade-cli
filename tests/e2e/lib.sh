@@ -14,6 +14,7 @@ e2e_cleanup() {
 trap e2e_cleanup EXIT
 export GIT_AUTHOR_NAME=e2e GIT_AUTHOR_EMAIL=e2e@example.invalid GIT_COMMITTER_NAME=e2e GIT_COMMITTER_EMAIL=e2e@example.invalid
 unset ADE_HUB ADE_HOOK_BIN ADE_METHOD_REPO ADE_REGISTRY_REPO ADE_METHOD_REF ADE_REGISTRY_REF ADE_SKILLS_REPO ADE_SKILLS_REF TMUX
+unset CLAUDE_CONFIG_DIR   # run inside a Claude Code session, the fake claude's transcripts still land in this fresh HOME
 step() { echo; echo "== $*"; }
 fail() { echo "E2E FAIL: $*" >&2; exit 1; }
 # a fake claude: CI holds no Claude secret (the live smoke is a later story); it logs and succeeds
@@ -22,7 +23,9 @@ fake_claude() {
 #!/bin/bash
 echo "claude $*" >> "$HOME/claude.log"
 case "$1 ${2:-} ${3:-}" in "plugin marketplace list") cat "$HOME/claude.mkt" 2>/dev/null ;; "plugin marketplace add") echo ade-skills >> "$HOME/claude.mkt" ;; esac
-case "$*" in *--remote-control*) echo "orchestrator ready"; echo $$ >> "${E2E_W:-/dev/null}/pids"; exec sleep 600 ;; esac
+case "$*" in *--remote-control*)   # like Claude Code: a --session-id gets its transcript file, so the next ade claude resumes it (A52)
+  p=""; for a in "$@"; do [ "$p" != --session-id ] || { d="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')"; mkdir -p "$d" && : > "$d/$a.jsonl"; }; p="$a"; done
+  echo "orchestrator ready"; echo $$ >> "${E2E_W:-/dev/null}/pids"; exec sleep 600 ;; esac
 exit 0
 C
   chmod +x "$W/fakebin/claude"; export PATH="$W/fakebin:$PATH" E2E_W="$W"
