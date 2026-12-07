@@ -155,3 +155,15 @@ on the ui path drops the saved id before tab 0 runs; no `set -u` hole found; no 
 Mutations on a scratch copy: dropping the ui-path `--new` removal is caught (resume_new); dropping the agent guard
 is caught (resume_agent). Not caught, and no acceptance criterion names them: removing the `! -L` check, the 64-byte
 cap, and `pwd -P` (a hub reached through a symlink). Minor follow-up: a test for each.
+
+Gate after the CI fix, 2026-12-07, on ddbd1a9 (the merge of origin/main ea1788a at 1feccd9, then Fix A), a clean tree.
+`bash tests/run.sh`: EXIT=0 after 1638 s, 28 of 28 files `ok` (last: `ok    test_web.sh`, `ok    test_work.sh`,
+`ok    test_writes.sh`), load average 4.35 at the start, no timing test failed. `bash tests/lint.sh`: `lint: ok (and a
+planted warning fails)`, exit 0. tests/e2e is CI's e2e-linux job, not run here. Quick review: the fake claude's path
+(`${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/<pwd -P, non-alphanumerics as ->/<id>.jsonl`) is the one `session_file`
+builds, and both run in the folder after `cd "$hub"`; the new `for` loop sits only in the `--remote-control` branch,
+so other uses of the fake are untouched, and only reads its args; the only CLAUDE_CONFIG_DIR in tests/e2e is the new
+unset, so no script depends on it; `git diff ea1788a HEAD --stat` lists only A52's files (ade, README.md, the context
+file, the story, tests/test_claude.sh, .ade/session.md) and Fix A (lib.sh, two goldens); the goldens differ only by
+a `.local/` row and one fewer empty row; the merge kept both Done lines. No finding. The session journal is unchanged:
+A52's Done line is already there.
