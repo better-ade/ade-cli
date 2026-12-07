@@ -766,6 +766,87 @@ node_tar_reason() {   # A54 AC6 (second fix round): tar's reason on a full disk,
   assert_contains "$T/out" "$full" "LC_ALL=C: the reason, not a translated closing line"
 }
 
+# node_traced (after browser_world nonode and node_fakes; A55): this repo's ade itself installs node on Linux, not
+# node_ade's copy, so tests/coverage.sh traces node_install (it traces ade and its stamped copies, never a patched one).
+# Two more fakes in $F: curl fetches https://nodejs.org/dist/ from $T/nodedist (file://) and logs the URL ade asked
+# for; shasum prints a file's sha256, or ade's own pin for a tarball node_pin <tarball> <X64|ARM64> named. Chromium is
+# there already, so node is all ade setup --tools installs.
+node_traced() {
+  ln -s "$(command -v curl)" "$T/real-curl" || fail "the real curl"
+  cat > "$F/curl" <<'STUB'
+#!/bin/bash
+a=(); u=""
+for x in "$@"; do
+  case "$x" in https://nodejs.org/dist/*) u="$x"; x="file://$FT/nodedist/${x#https://nodejs.org/dist/}" ;; http*|file:*) u="$x" ;; esac; a+=("$x")
+done
+echo "curl $u" >> "$CALLS"
+case "$u" in https://nodejs.org/dist/*|file://*) exec "$FT/real-curl" "${a[@]}" ;; esac
+echo "curl: (7) a test never reaches the network" >&2; exit 7
+STUB
+  cat > "$F/shasum" <<'STUB'
+#!/bin/bash
+[ "${1:-} ${2:-}" = "-a 256" ] && [ -f "${3:-}" ] || exit 1
+s="$(python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$3")" || exit 1
+p="$(awk -v s="$s" '$1 == s { print $2; exit }' "$FT/shamap" 2> /dev/null)"
+printf '%s  %s\n' "${p:-$s}" "$3"
+STUB
+  chmod +x "$F/curl" "$F/shasum"; : > "$T/shamap"; fake_chromium
+}
+node_pin() {   # <tarball> <X64|ARM64>: the fake shasum gives that tarball ade's pinned sha256 for the CPU
+  local pin; pin="$(sed -n "s/^NODE_SHA256_LINUX_$2=\"\([0-9a-f]\{64\}\)\"\$/\1/p" "$ADE")"; [ -n "$pin" ] || fail "ade pins NODE_SHA256_LINUX_$2"
+  printf '%s %s\n' "$(sha "$1")" "$pin" >> "$T/shamap"
+}
+
+node_install_traced() {   # A55 AC1: on Linux, ade itself (traced) installs node: placed, a sha256 mismatch, a failed unpack
+  local url s rc_line='export PATH="$HOME/.local/node/bin:$PATH"   # added by ade: node'
+  # placed, over an old ~/.local/node: said and asked first, the https tarball checked against ade's pin, swapped in,
+  # the old one removed, the start-file line said and added
+  browser_world nonode; node_fakes; node_traced; node_pin "${NODE_TGZ}-x64.tar.gz" X64; local_node 18.19.1; : > "$HOME/.local/node/old-one"
+  url="https://nodejs.org/dist/v$NODE_V/node-v$NODE_V-linux"
+  FAKE_OS=Linux FAKE_CPU=x86_64 br "y\n" setup --tools; assert_eq "$?" 0 "placed: exit 0"
+  for s in "missing tools ade needs: node" "node $NODE_V: ade downloads node-v$NODE_V-linux-x64.tar.gz (about 55 MB) from nodejs.org," \
+      "checks its pinned sha256 and puts it in ~/.local/node. apt is not used, and no script is run." \
+      "The node now in ~/.local/node is replaced, with any npm -g packages in it." "Install node now? [y/N]" "downloading node $NODE_V from nodejs.org" \
+      "ade adds one line to ~/.bashrc, so a new terminal finds this node first:" "  $rc_line" "installed: node $NODE_V in ~/.local/node" \
+      "Open a new terminal, and restart ade ui if it is running, so they find this node."; do
+    assert_contains "$T/out" "$s" "placed: $s"
+  done
+  assert_eq "$(grep '^curl ' "$CALLS")" "curl $url-x64.tar.gz" "placed: the pinned tarball from nodejs.org, once"
+  assert_contains "$HOME/.local/node/bin/node" "# node-v$NODE_V-linux-x64" "placed: in ~/.local/node"; ! [ -e "$HOME/.local/node/old-one" ] || fail "placed: the old one removed"
+  assert_eq "$(ls -A "$HOME/.local" | grep node)" node "placed: nothing beside it"; assert_eq "$(grep -cxF "$rc_line" "$HOME/.bashrc")" 1 "placed: the start-file line"
+  # a start file ade cannot write (a folder here): node placed all the same, and the line to add by hand
+  rm -rf "$HOME/.local/node" "$HOME/.bashrc"; mkdir "$HOME/.bashrc"; node_pin "${NODE_TGZ}-arm64.tar.gz" ARM64; : > "$CALLS"
+  FAKE_OS=Linux FAKE_CPU=aarch64 br "y\n" setup --tools; assert_eq "$?" 0 "no start file: installed"
+  assert_contains "$T/out" "ade could not write ~/.bashrc; add that line to it yourself" "no start file: said"
+  assert_eq "$(grep '^curl ' "$CALLS")" "curl $url-arm64.tar.gz" "aarch64: its tarball"; assert_contains "$HOME/.local/node/bin/node" "# node-v$NODE_V-linux-arm64" "aarch64: placed"
+  # the last rename refused: the old ~/.local/node back in place, nothing beside it
+  rm -rf "$HOME/.local/node"; local_node 18.19.1; : > "$HOME/.local/node/old-one"
+  printf '#!/bin/bash\nif [ "$2" = "%s" ] && [ "$3" = "%s" ]; then echo "mv refused" >> "$CALLS"; exit 1; fi\nexec "%s" "$@"\n' \
+    "$HOME/.local/node.ade-new" "$HOME/.local/node" "$(command -v mv)" > "$F/mv"; chmod +x "$F/mv"
+  FAKE_OS=Linux FAKE_CPU=x86_64 br "y\n" setup --tools; assert_eq "$?" 1 "refused: exit 1"
+  assert_contains "$CALLS" "mv refused" "refused: the last rename"; assert_contains "$T/out" "node: ade could not write ~/.local/node; nothing installed" "refused: said"
+  [ -e "$HOME/.local/node/old-one" ] || fail "refused: the old one back"; assert_eq "$(ls -A "$HOME/.local" | grep node)" node "refused: nothing beside it"
+  # a sha256 that is not ade's pin: nothing placed, no start-file line
+  browser_world nonode; node_fakes; node_traced
+  FAKE_OS=Linux FAKE_CPU=x86_64 br "y\n" setup --tools; assert_eq "$?" 1 "a sha256 mismatch: exit 1"
+  assert_contains "$T/out" "node: node-v$NODE_V-linux-x64.tar.gz does not match its pinned sha256; nothing installed" "a sha256 mismatch: said"
+  assert_eq "$(grep '^curl ' "$CALLS")" "curl $url-x64.tar.gz" "a sha256 mismatch: downloaded once"
+  ! [ -e "$HOME/.local/node" ] || fail "a sha256 mismatch: no ~/.local/node"; ! grep -qs 'local/node' "$HOME/.bashrc" || fail "a sha256 mismatch: no start-file line"
+  # a download that does not finish (nodejs.org has no such file here): curl's reason; a CPU with no node: nothing asked
+  rm "${NODE_TGZ}-x64.tar.gz"; FAKE_OS=Linux FAKE_CPU=x86_64 br "y\n" setup --tools; assert_eq "$?" 1 "no download: exit 1"
+  assert_contains "$T/out" "node: the download of node-v$NODE_V-linux-x64.tar.gz did not finish (curl: (37) " "no download: curl's reason"
+  FAKE_OS=Linux FAKE_CPU=riscv64 br "y\n" setup --tools; assert_eq "$?" 1 "riscv64: exit 1"
+  assert_contains "$T/out" "node: nodejs.org has no node ade knows for riscv64; get node 20 or newer from https://nodejs.org/en/download" "riscv64: said"
+  assert_not_contains "$T/out" "Install node now?" "riscv64: nothing asked"; ! [ -e "$HOME/.local/node" ] || fail "neither installs"
+  # a failed unpack (the tarball cut in half, its sha256 ade's pin): tar's reason; the old ~/.local/node kept whole
+  browser_world nonode; node_fakes; node_traced; local_node 18.19.1; : > "$HOME/.local/node/old-one"
+  head -c "$(( $(wc -c < "${NODE_TGZ}-x64.tar.gz") / 2 ))" "${NODE_TGZ}-x64.tar.gz" > "$T/cut"; mv "$T/cut" "${NODE_TGZ}-x64.tar.gz"; node_pin "${NODE_TGZ}-x64.tar.gz" X64
+  FAKE_OS=Linux FAKE_CPU=x86_64 br "y\n" setup --tools; assert_eq "$?" 1 "a failed unpack: exit 1"
+  grep -qx "node: node-v$NODE_V-linux-x64.tar.gz could not be unpacked (.*[^ ].*); nothing installed" "$T/out" || { cat "$T/out"; fail "a failed unpack: said, with tar's reason"; }
+  [ -e "$HOME/.local/node/old-one" ] || fail "a failed unpack: the old one kept"; assert_eq "$(ls -A "$HOME/.local" | grep node)" node "a failed unpack: nothing beside it"
+  ! grep -qs 'local/node' "$HOME/.bashrc" || fail "a failed unpack: no start-file line"
+}
+
 chromium_after_node() {   # A53 AC8: one ade setup --tools run installs node, then Chromium
   local os want inst run
   for os in Darwin Linux; do
@@ -806,6 +887,6 @@ readme_pin() {   # A53 AC1: the README names the pins in ade: the Playwright MCP
   n="$(sed -n 's/^NODE_VERSION="\(.*\)"$/\1/p' "$ADE")"; [ -n "$n" ] || fail "the node pin"; grep -qF "node $n" "$REPO/README.md" || fail "README names node $n"
 }
 
-ALL="chromium_mac chromium_ubuntu chromium_other_os chromium_arch chromium_present chromium_no node_required node_too_old node_from_nodejs_org node_stale node_path_linux_only chromium_names_node node_place_rollback node_unpack_checks node_messages node_tar_reason chromium_after_node chromium_not_from_cwd chromium_install_fails readme_pin diagrams_setup check_matches_work live_limit live_not_signed_in live_other_error live_go_on live_hostile sign_in_fails key_store_fails telegram_fails live_test_temp_safety exported_names_cleared ready_whole_line top_keeps_allowed failed_asks_key_again guided_default_mode other_hub_errors_pass reasons_scrubbed gemini_account hidden_on_a_pty installer_asks_first account_signin key_only_on_stdin glm_needs_live_check hub_when_missing guided_session check_changes_nothing top_first_only_one focus_multi_live_tests no_gpt_or_codex telegram_step test_reruns"
+ALL="chromium_mac chromium_ubuntu chromium_other_os chromium_arch chromium_present chromium_no node_required node_too_old node_from_nodejs_org node_stale node_path_linux_only chromium_names_node node_place_rollback node_unpack_checks node_messages node_tar_reason node_install_traced chromium_after_node chromium_not_from_cwd chromium_install_fails readme_pin diagrams_setup check_matches_work live_limit live_not_signed_in live_other_error live_go_on live_hostile sign_in_fails key_store_fails telegram_fails live_test_temp_safety exported_names_cleared ready_whole_line top_keeps_allowed failed_asks_key_again guided_default_mode other_hub_errors_pass reasons_scrubbed gemini_account hidden_on_a_pty installer_asks_first account_signin key_only_on_stdin glm_needs_live_check hub_when_missing guided_session check_changes_nothing top_first_only_one focus_multi_live_tests no_gpt_or_codex telegram_step test_reruns"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok
