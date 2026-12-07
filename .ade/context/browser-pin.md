@@ -10,3 +10,7 @@
 - `ade`'s `NODE_VERSION` (24.22.3) matches ade-computer's `image/versions.env` `NODE_VERSION`: a change to one changes
   both, with each sha256 (ade pins the `.tar.gz` ones, ade-computer the `.tar.xz` ones, both from that release's
   `SHASUMS256.txt`).
+- On Linux `~/.local/node` is ade's (story A54): a node there that is not `NODE_VERSION` is out of date (`node_stale`):
+  `ade doctor` says `out of date`, and `ade setup --tools` replaces it after a yes. It still runs Chromium
+  (`chromium_install` keeps `node_ok`). A node 20 or newer elsewhere on PATH is not checked. Off Linux `~/.local/node`
+  is not ade's: `node_path` puts `~/.local/node/bin` first on PATH only on Linux.
