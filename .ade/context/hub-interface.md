@@ -319,10 +319,15 @@ script's exit code unchanged. A hub is a folder with `bin/lib.sh` and `hub.conf`
   a bad `ADE_HUB`, usage).
 - The ADE Computer marker: the file `/etc/ade-computer` (any content; `ADE_COMPUTER_MARKER` points elsewhere in
   tests). In one, the guide's first line says so, the GitHub step says the sign-in stays in the computer's home,
-  `xdg-open` opens the GitHub address only after a yes and only when `DISPLAY` is set (else `GH_BROWSER=true`), and
-  the one-time code is shown again in block letters.
+  gh runs with `GH_PROMPT_DISABLED=1` and `GH_BROWSER=true` (it asks nothing and opens nothing; A59), the relay opens
+  the address gh prints with `xdg-open` only after a yes and only when `DISPLAY` is set, and the one-time code is
+  shown again in block letters. Ctrl-C there, while gh signs in: `GitHub sign-in stopped; run <command> when you are
+  ready`, exit 130. Once gh has signed in (the wait for the browser, or `gh auth setup-git`), Ctrl-C stops nothing: the
+  step goes on (git set up, or one line saying how to set it up), and it never reaches the browser.
 - GitHub: `gh auth status --hostname github.com` (checks), `gh auth login --hostname github.com --git-protocol https
-  --web` (signs in, on the person's terminal), `gh api user --jq .login` (the name shown, control characters removed).
+  --web` (signs in, on the person's terminal, after a yes to `Sign in to GitHub now?`; a no: `GitHub sign-in skipped;
+  your hub needs it: run <command> when you are ready`, exit 1; in an ADE Computer with `--scopes workflow`, then
+  `gh auth setup-git --hostname github.com`), `gh api user --jq .login` (the name shown, control characters removed).
   Never `gh auth token`, `--show-token` or `--with-token`.
 - `ade hub new`: a clone whose `bin/init` has not finished holds `.git/ade-hub-new` (the hub name); `ade hub new
   <name>` with that folder picks up there, and the guide's hub step picks up the first one under `~/hubs`. `bin/init`
