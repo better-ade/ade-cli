@@ -18,6 +18,7 @@ fresh() {
   unset CLAUDE_CODE_BRIDGE_SESSION_ID CLAUDE_PLUGIN_ROOT CLAUDE_CODE_SSE_PORT   # the rest of ade connect's ten
   unset GH_TOKEN GITHUB_TOKEN; export ADE_TEST_SUITE=1   # the tests-only marker: file:// URLs count only with it (ade says so)
   export ADE_NO_UPDATE_CHECK=1 ADE_NO_AUTO_UPDATE=1   # never a real release check (test_releases.sh unsets them)
+  export ADE_METRICS=off; unset DO_NOT_TRACK ADE_METRICS_URL   # never a usage question or report (test_metrics.sh unsets it)
   drop_t; T="$(mktemp -d "${TMPDIR:-/tmp}/ade-test.XXXXXX")"; T="$(cd "$T" && pwd -P)"; trap drop_t EXIT
   export ADE_NO_CLAUDE_UPDATE=1   # the Claude Code update step is tested on its own (test_update.sh)
   unset ADE_EDITOR ADE_VIEWER TERMINAL_EMULATOR ADE_UI_MOUSE ADE_UI_ARROWS   # never the host's editor or IDE terminal (U1)
