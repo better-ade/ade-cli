@@ -1969,7 +1969,8 @@ gh_signed_in() { gh auth status --hostname "$GH_HOST" > /dev/null 2>&1 < /dev/nu
 gh_account() { gh api user --jq .login 2> /dev/null < /dev/null | head -1 | no_ctl | tr -d ' ' | cut -c1-39; }   # the name, or nothing
 # in an ADE Computer gh's output passes through this relay unchanged (stdin stays the terminal), and the one-time
 # code it prints is shown again in block letters, large enough to copy by hand. gh cannot prompt there (A59), so it
-# opens nothing: the relay opens the address gh prints, once, with $GH_OPEN when set. Ctrl-C stops gh: exit 130.
+# opens nothing: the relay opens the address gh prints, once, with $GH_OPEN when set (in its own session, so Ctrl-C
+# never reaches the browser; one line when it cannot start). Ctrl-C stops gh: exit 130; once gh has finished: gh's status.
 IFS= read -r -d '' GH_RELAY <<'PY' || true
 import fcntl, os, re, select, signal, subprocess, sys, termios
 F = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-", (
@@ -2008,18 +2009,20 @@ try:
             if x.group(1) not in seen: seen.add(x.group(1)); os.write(1, big(x.group(1).decode()).replace(b"\n", b"\r\n"))
         u = opener and opened is None and re.search(rb"web browser: " + E + rb"(https://github\.com/[^\s\x1b]*)(?=[\s\x1b])", tail)
         if u:
-            try: opened = subprocess.Popen([opener, u.group(1).decode()], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except OSError: opened = False
+            try: opened = subprocess.Popen([opener, u.group(1).decode()], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL, start_new_session=True)   # out of Ctrl-C's reach
+            except OSError:
+                opened = False; os.write(1, b"\r\nThis computer's browser did not open; open the address above yourself.\r\n")
     _, st = os.waitpid(pid, 0)
     if opened:
         try: opened.wait(timeout=5)
         except subprocess.TimeoutExpired: pass
-except KeyboardInterrupt:
+except KeyboardInterrupt:   # gh still running: stop it, 130; gh already finished (the wait for the browser): gh's own status
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     if st is None:
         try: os.kill(pid, signal.SIGTERM); os.waitpid(pid, 0)
         except (ProcessLookupError, ChildProcessError): pass
-    sys.exit(130)
+        sys.exit(130)
 sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 130 if os.WTERMSIG(st) == signal.SIGINT else 1)
 PY
 # github_ready: gh installed (after a yes, from the package manager) and signed in (gh's browser flow), else one line
@@ -2032,13 +2035,15 @@ gh_login() {
   local rc
   if agent_context; then echo "a person signs in to GitHub, at a terminal; an agent cannot"; return 1; fi
   in_computer || { gh auth login --hostname "$GH_HOST" --git-protocol https --web; return; }
-  trap : INT   # Ctrl-C ends the relay (it stops gh), then ade says how to come back
+  trap : INT   # Ctrl-C ends the relay (it stops gh), then ade says how to come back; during setup-git, ade says so and goes on
   GH_PROMPT_DISABLED=1 GH_BROWSER=true GH_OPEN="$GH_LOGIN_BROWSER" python3 -I -c "$GH_RELAY" \
     gh auth login --hostname "$GH_HOST" --git-protocol https --web --scopes workflow; rc=$?
-  trap - INT
   [ "$rc" != 130 ] || { echo; die 130 "GitHub sign-in stopped; run $ASK_AGAIN when you are ready"; }
-  [ "$rc" = 0 ] || return "$rc"
-  gh auth setup-git --hostname "$GH_HOST" < /dev/null || echo "git does not use the GitHub sign-in yet: run gh auth setup-git --hostname $GH_HOST"
+  if [ "$rc" = 0 ]; then
+    gh auth setup-git --hostname "$GH_HOST" < /dev/null || echo "git does not use the GitHub sign-in yet: run gh auth setup-git --hostname $GH_HOST"
+  fi
+  trap - INT
+  return "$rc"
 }
 github_ready() {
   if ! command -v gh > /dev/null 2>&1; then

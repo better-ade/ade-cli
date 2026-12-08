@@ -321,7 +321,9 @@ script's exit code unchanged. A hub is a folder with `bin/lib.sh` and `hub.conf`
   tests). In one, the guide's first line says so, the GitHub step says the sign-in stays in the computer's home,
   gh runs with `GH_PROMPT_DISABLED=1` and `GH_BROWSER=true` (it asks nothing and opens nothing; A59), the relay opens
   the address gh prints with `xdg-open` only after a yes and only when `DISPLAY` is set, and the one-time code is
-  shown again in block letters. Ctrl-C there: `GitHub sign-in stopped; run <command> when you are ready`, exit 130.
+  shown again in block letters. Ctrl-C there, while gh signs in: `GitHub sign-in stopped; run <command> when you are
+  ready`, exit 130. Once gh has signed in (the wait for the browser, or `gh auth setup-git`), Ctrl-C stops nothing: the
+  step goes on (git set up, or one line saying how to set it up), and it never reaches the browser.
 - GitHub: `gh auth status --hostname github.com` (checks), `gh auth login --hostname github.com --git-protocol https
   --web` (signs in, on the person's terminal, after a yes to `Sign in to GitHub now?`; a no: `GitHub sign-in skipped;
   your hub needs it: run <command> when you are ready`, exit 1; in an ADE Computer with `--scopes workflow`, then
