@@ -23,8 +23,9 @@ for src in ("/usr/bin", "/bin", "/usr/sbin", "/sbin"):
 PY
 }
 # the fakes: each logs "name args" to $CALLS. Sign-in state is a file: $T/claude.in, $T/gh.in.
-# gh auth login prints GitHub's one-time code lines, opens $GH_BROWSER when set, says whether it had the terminal,
-# and fails when $T/gh.fail exists. claude with no auth arguments is the guided session: it makes projects/$MAKE_PROJECT.
+# gh auth login prints GitHub's one-time code lines, opens $GH_BROWSER when set and it may prompt (as gh), says whether
+# it had the terminal, and fails when $T/gh.fail exists. A59: $T/gh.asks: gh's own two questions when it may prompt (no
+# GH_PROMPT_DISABLED); $T/gh.hang: it waits, ignoring Ctrl-C (its pid in $T/gh.pid); $T/gh.color: its lines in gh's colours. claude with no auth arguments is the guided session: it makes projects/$MAKE_PROJECT.
 # A18b: a fake fails once per line of $T/<name> (fails <name>: that line on stderr, then gone): install.fail, claude.fail,
 # brew.fail, gh.failn, repo.fail (with repo.half: after leaving a half-made clone), init.failn, session.fail; agent.fail
 # is the live test's message for as long as the file is there, and the sign-in removes it when login.fixes exists.
@@ -45,12 +46,20 @@ esac
 STUB
   cat > "$F/gh" <<'STUB'
 #!/bin/bash
-. "$FT/fails.sh"; echo "gh $*" >> "$CALLS"; env | grep -E '^GH_(TOKEN|ENTERPRISE_TOKEN|BROWSER)=' | sed 's/^/gh env /' >> "$CALLS"
+. "$FT/fails.sh"; echo "gh $*" >> "$CALLS"; env | grep -E '^GH_(TOKEN|ENTERPRISE_TOKEN|BROWSER|PROMPT_DISABLED)=' | sed 's/^/gh env /' >> "$CALLS"
 case "${1:-} ${2:-}" in
   "auth status") [ -f "$FT/gh.in" ] ;;
   "auth login") if [ -t 0 ] && [ -t 1 ]; then echo "gh had the terminal" >> "$CALLS"; fi
-    echo "! First copy your one-time code: WDJB-MJHT"; echo "Open this URL to continue in your web browser: https://github.com/login/device"
-    [ -z "${GH_BROWSER:-}" ] || "$GH_BROWSER" https://github.com/login/device
+    ask=0; [ -f "$FT/gh.asks" ] && [ -z "${GH_PROMPT_DISABLED:-}" ] && [ -t 0 ] && ask=1   # A59: gh's own questions, as gh asks them
+    [ "$ask" = 0 ] || { printf '? Authenticate Git with your GitHub credentials? (Y/n) '; read -r _; }
+    [ ! -f "$FT/gh.hang" ] || { trap '' INT; echo $$ > "$FT/gh.pid"; }   # A59: a sign-in still waiting, deaf to Ctrl-C
+    if [ -f "$FT/gh.color" ]; then printf '\033[0;33m!\033[0m First copy your one-time code: \033[1;39mWDJB-MJHT\033[0m\n'
+    else echo "! First copy your one-time code: WDJB-MJHT"; fi
+    if [ "$ask" = 1 ]; then printf 'Press Enter to open github.com in your browser... '; read -r _
+    elif [ -f "$FT/gh.color" ]; then printf '\033[1;39mOpen this URL\033[0m to continue in your web browser: https://github.com/login/device\n'
+    else echo "Open this URL to continue in your web browser: https://github.com/login/device"; fi
+    [ ! -f "$FT/gh.hang" ] || while :; do sleep 0.1; done
+    [ -n "${GH_PROMPT_DISABLED:-}" ] || [ -z "${GH_BROWSER:-}" ] || "$GH_BROWSER" https://github.com/login/device   # gh opens nothing when it cannot prompt
     if [ -f "$FT/gh.fail" ] || fails gh.failn; then echo "error: authentication timed out" >&2; exit 1; fi
     touch "$FT/gh.in"; echo "Logged in as tester" ;;
   "api user") [ -f "$FT/gh.in" ] && printf '%s\n' "$(cat "$FT/gh.login" 2> /dev/null || echo tester)" ;;
@@ -102,6 +111,31 @@ STUB
 # G <keys> [args]: ade on an 80-column terminal from $T/cwd, the keys typed ahead (\n = Enter); the screen in $T/out
 G() { local k="$1"; shift; (cd "$T/cwd" && pty_run "$k" env PATH="$F:$T/sys" COLUMNS=80 LINES=24 "$BASH" "$ADE" "$@") > "$T/out" 2>&1; }
 A() { (cd "$T/cwd" && PATH="$F:$T/sys" "$BASH" "$ADE" "$@") > "$T/out" 2>&1; }   # without a terminal
+# Gint <keys> <text> [args]: as G, but Ctrl-C is pressed once <text> is on the screen (no end of input). The exit code
+# is ade's, or 200 + the signal that ended it.
+Gint() {
+  local k="$1" w="$2"; shift 2
+  (cd "$T/cwd" && python3 -c '
+import os, pty, select, sys, termios, time
+keys = sys.argv[1].encode().decode("unicode_escape").encode(); want = sys.argv[2].encode()
+pid, fd = pty.fork()
+if pid == 0:
+    a = termios.tcgetattr(0); a[3] &= ~termios.ECHO; termios.tcsetattr(0, termios.TCSANOW, a)
+    os.execvp(sys.argv[3], sys.argv[3:])
+t = time.time()
+while termios.tcgetattr(fd)[3] & termios.ECHO and time.time() - t < 5: time.sleep(0.01)
+os.write(fd, keys); out, sent, end = b"", False, time.time() + 30
+while time.time() < end:
+    if not select.select([fd], [], [], 0.1)[0]: continue
+    try: d = os.read(fd, 4096)
+    except OSError: break
+    if not d: break
+    out += d
+    if not sent and want in out: time.sleep(0.2); os.write(fd, b"\x03"); sent = True
+sys.stdout.write(out.decode("utf-8", "replace").replace("\r", ""))
+if time.time() >= end: os.killpg(pid, 9)   # never a hang: the whole run is stopped
+_, st = os.waitpid(pid, 0); sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 200 + os.WTERMSIG(st))' "$k" "$w" env PATH="$F:$T/sys" COLUMNS=80 LINES=24 "$BASH" "$ADE" "$@") > "$T/out" 2>&1
+}
 # talk <keys> [args]: as G, but typed as a person types, with the terminal's echo on: each line of <keys> is typed
 # when ade waits at a prompt (the screen ends in a space and is quiet for 0.2 s), then end of input; for the transcript
 talk() {
@@ -126,6 +160,7 @@ _, st = os.waitpid(pid, 0); sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else
 fakes_claude_to() { cp "$T/claude.fake" "$1"; chmod +x "$1"; }   # the fake claude, where an installer puts it
 signed_in() { local w; for w in "$@"; do touch "$T/$w.in"; done; }
 last_line() { grep -v '^[[:space:]]*$' "$T/out" | tail -1; }
+answered() { last_line | sed 's/^.*\[Y\/n\] //'; }   # the last line after a question's no (the pty echoes no answer)
 
 guide_offers() {   # AC1
   fresh; fakes
@@ -179,7 +214,7 @@ guide_choices_forgive() {   # AC3
 
 guide_github_sign_in() {   # AC4
   fresh; fakes; signed_in claude; rm "$F/gh"
-  G "n\ny\n" setup
+  G "n\ny\n\n" setup
   assert_contains "$CALLS" "brew install gh" "offers to install gh, and a yes installs it"
   assert_contains "$T/out" "a private repository" "says why a hub needs GitHub"; assert_contains "$T/out" "restore" "line two"
   assert_contains "$CALLS" "gh auth login --hostname github.com --git-protocol https --web" "GitHub's own browser sign-in"
@@ -189,7 +224,7 @@ guide_github_sign_in() {   # AC4
   ! grep -qE "gh auth token|--show-token|--with-token|^gh env GH_(TOKEN|ENTERPRISE_TOKEN)" "$CALLS" || fail "never a token"
   ! grep -qiE '(password|token)[^.]*: *$' "$T/out" || fail "never a password or token question"
   fresh; fakes; signed_in claude; touch "$T/gh.fail"
-  G "" setup; rc=$?; assert_eq "$rc" 1 "a sign-in that does not finish stops"
+  G "\n" setup; rc=$?; assert_eq "$rc" 1 "a sign-in that does not finish stops"
   assert_contains "$T/out" "The GitHub sign-in did not finish; your hub needs GitHub" "one plain line (A18b)"
   assert_eq "$(last_line)" "ade: stopped (no answer); to come back, run ade setup" "never GitHub's error text last"
   assert_not_contains "$T/out" "Step 4" "and never a hub without GitHub"; assert_not_contains "$T/out" "no-github" "nor the way around it"
@@ -203,7 +238,7 @@ guide_github_sign_in() {   # AC4
 
 hub_new_forgives_and_resumes() {   # AC5
   fresh; fakes
-  G "staff software engineer\nAcme\nSam\n" hub new acme; [ "$?" = 0 ] || { cat "$T/out"; fail "hub new"; }
+  G "\nstaff software engineer\nAcme\nSam\n" hub new acme; [ "$?" = 0 ] || { cat "$T/out"; fail "hub new"; }
   assert_contains "$CALLS" "gh auth login --hostname github.com --git-protocol https --web" "the GitHub sign-in step, when needed"
   [ "$(grep -n '^gh auth login' "$CALLS" | cut -d: -f1)" -lt "$(grep -n '^gh repo create' "$CALLS" | cut -d: -f1)" ] || fail "before the repository"
   grep -qF "init [--persona] [staff-software-engineer] [--client] [Acme] [--owner] [Sam] [--name] [acme]" "$T/init.log" || { cat "$T/init.log"; fail "validated answers as flags"; }
@@ -243,23 +278,23 @@ notice_one_line() {   # AC6
 
 guide_in_computer() {   # AC7
   fresh; fakes; signed_in claude; touch "$T/ade-computer"; export ADE_COMPUTER_MARKER="$T/ade-computer" DISPLAY=:0
-  G "\n\n"; head -1 "$T/out" > "$T/first"; assert_contains "$T/first" "ADE Computer" "the first line says where"
+  G "\n\n\n"; head -1 "$T/out" > "$T/first"; assert_contains "$T/first" "ADE Computer" "the first line says where"
   assert_contains "$T/first" "ade setup" "and names the guide"
   assert_contains "$T/out" "stays in this computer's home" "the sign-in stays here"
-  assert_contains "$T/out" "Open the GitHub address in this computer's browser? [Y/n]" "offers the computer's own browser"
+  assert_contains "$T/out" "Type the code in this computer's browser? (no: on another device) [Y/n]" "offers the computer's own browser"
   assert_contains "$CALLS" "xdg-open https://github.com/login/device" "and opens it with a yes"
   assert_contains "$T/out" "Your one-time code, large:" "the code is shown large"
   [ "$(grep -cE '^ +#.*#' "$T/out")" -ge 5 ] || { cat "$T/out"; fail "in block letters"; }
   assert_contains "$T/out" "W D J B - M J H T" "and spelled out"
   assert_contains "$T/out" "checked: signed in to GitHub as tester" "then checked"
   fresh; fakes; signed_in claude; touch "$T/ade-computer"; export ADE_COMPUTER_MARKER="$T/ade-computer"; unset DISPLAY
-  G "" setup; assert_not_contains "$T/out" "browser? [Y/n]" "no display: no browser offer"; assert_not_contains "$CALLS" "xdg-open" "nothing opened"
+  G "\n" setup; assert_not_contains "$T/out" "browser?" "no display: no browser offer"; assert_not_contains "$CALLS" "xdg-open" "nothing opened"
   fresh; fakes; signed_in claude; G "n\n"; head -1 "$T/out" > "$T/first"; assert_not_contains "$T/first" "ADE Computer" "outside one, never said"
 }
 
 guide_happy_path() {   # AC8
   fresh; fakes; export MAKE_PROJECT=web
-  talk "\n\nacme\nstaff software engineer\nAcme\nSam\n1\n\nn\n"; rc=$?
+  talk "\n\n\nacme\nstaff software engineer\nAcme\nSam\n1\n\nn\n"; rc=$?
   sed -e "s#$T#<T>#g" -e 's/ready ([0-9]*s)/ready (Ns)/' -e 's/^synced: [0-9a-f]* /synced: <commit> /' "$T/out" > "$T/screen"
   if [ "${UPDATE_GOLDEN:-}" = 1 ]; then cp "$T/screen" "$REPO/tests/golden/guide-80.txt"; echo "golden guide-80 updated" >&2; fi
   diff -u "$REPO/tests/golden/guide-80.txt" "$T/screen" || fail "the first run matches tests/golden/guide-80.txt"
@@ -331,14 +366,67 @@ hub_new_resume_flags() {   # review 6: the resume line names --dir and --public,
 
 guide_computer_relay() {   # review 6: the relay passes gh's exit code and output, and opens nothing without a yes
   fresh; fakes; signed_in claude; touch "$T/ade-computer" "$T/gh.fail"; export ADE_COMPUTER_MARKER="$T/ade-computer" DISPLAY=:0
-  G "n\n" setup; rc=$?; assert_eq "$rc" 1 "gh's failure comes through the relay"
+  G "\nn\n" setup; rc=$?; assert_eq "$rc" 1 "gh's failure comes through the relay"
   assert_contains "$T/out" "error: authentication timed out" "gh's own output passes through"
   assert_contains "$T/out" "Your one-time code, large:" "the code is still shown large"
   assert_eq "$(last_line)" "ade: stopped (no answer); to come back, run ade setup" "ade's line last"
   assert_contains "$CALLS" "gh env GH_BROWSER=true" "no: the browser stays closed"; assert_not_contains "$CALLS" "xdg-open" "nothing opened"
-  rm "$T/gh.fail"; unset ADE_COMPUTER_MARKER; G "" setup; assert_not_contains "$CALLS" "GH_BROWSER=xdg" "outside a computer ade sets no browser"
+  rm "$T/gh.fail"; unset ADE_COMPUTER_MARKER; G "\n" setup; assert_not_contains "$CALLS" "GH_BROWSER=xdg" "outside a computer ade sets no browser"
   [ "$(grep -c '^gh env GH_BROWSER' "$CALLS")" = 1 ] || fail "and none at all outside one"
   assert_not_contains "$T/out" "large:" "nor the large code"
+}
+
+guide_github_no() {   # A59 AC1, AC5: no to "Sign in to GitHub now?" skips the step, outside a computer (macOS) and in one
+  local skip="ade: GitHub sign-in skipped; your hub needs it: run ade setup when you are ready"
+  fresh; fakes; signed_in claude
+  G "n\n" setup; rc=$?; assert_eq "$rc" 1 "no: exit 1"
+  assert_contains "$T/out" "Sign in to GitHub now? [Y/n]" "asked first"
+  assert_not_contains "$CALLS" "auth login" "gh never runs"; assert_eq "$(answered)" "$skip" "one line says how to come back"
+  assert_not_contains "$T/out" "What now?" "not the menu for a sign-in that failed"
+  touch "$T/ade-computer"; export ADE_COMPUTER_MARKER="$T/ade-computer" DISPLAY=:0
+  G "n\n" setup; rc=$?; assert_eq "$rc" 1 "in a computer too"
+  assert_not_contains "$CALLS" "auth login" "gh never runs there either"; assert_not_contains "$T/out" "browser?" "nor the browser question"
+  assert_eq "$(answered)" "$skip" "the same line"
+  unset ADE_COMPUTER_MARKER DISPLAY; G "n\n" hub new acme; rc=$?; assert_eq "$rc" 1 "hub new: no stops it"
+  assert_eq "$(answered)" "ade: GitHub sign-in skipped; your hub needs it: run ade hub new acme when you are ready" "and names its own command"
+  assert_not_contains "$CALLS" "repo create" "no repository without the sign-in"
+}
+
+guide_computer_asks_nothing() {   # A59 AC2, AC5: in a computer gh asks nothing of its own; outside one, as before
+  fresh; fakes; signed_in claude; touch "$T/ade-computer" "$T/gh.asks"; export ADE_COMPUTER_MARKER="$T/ade-computer" DISPLAY=:0
+  G "\nn\n" setup
+  assert_contains "$T/out" "Type the code in this computer's browser? (no: on another device) [Y/n]" "where the code is typed"
+  assert_not_contains "$T/out" "Authenticate Git" "gh's git question is not asked"; assert_not_contains "$T/out" "Press Enter" "nor its Enter"
+  assert_contains "$CALLS" "gh env GH_PROMPT_DISABLED=1" "gh cannot prompt"
+  assert_contains "$CALLS" "gh auth login --hostname github.com --git-protocol https --web --scopes workflow" "with the scope gh's yes adds"
+  assert_contains "$CALLS" "gh auth setup-git --hostname github.com" "and git set to use the sign-in, as gh's yes does"
+  [ "$(grep -n '^gh auth login' "$CALLS" | cut -d: -f1)" -lt "$(grep -n '^gh auth setup-git' "$CALLS" | cut -d: -f1)" ] || fail "after the sign-in"
+  assert_not_contains "$CALLS" "xdg-open" "no: nothing opened"
+  assert_contains "$T/out" "Open this URL to continue in your web browser: https://github.com/login/device" "the address is shown"
+  assert_contains "$T/out" "Your one-time code, large:" "and the code, large"
+  assert_contains "$T/out" "checked: signed in to GitHub as tester" "the sign-in finishes"
+  fresh; fakes; signed_in claude; touch "$T/gh.asks"; G "\n\n\n" setup
+  assert_contains "$T/out" "Authenticate Git with your GitHub credentials?" "outside a computer gh asks its own questions, as before"
+  assert_not_contains "$CALLS" "GH_PROMPT_DISABLED" "gh may prompt"; assert_not_contains "$CALLS" "--scopes" "its own scopes"
+  assert_not_contains "$CALLS" "setup-git" "its own git set-up"; assert_contains "$T/out" "checked: signed in to GitHub as tester" "signed in"
+}
+
+guide_computer_browser_yes() {   # A59 AC3: yes opens the address gh prints (in gh's colours), once, in this computer's browser
+  fresh; fakes; signed_in claude; touch "$T/ade-computer" "$T/gh.color"; export ADE_COMPUTER_MARKER="$T/ade-computer" DISPLAY=:0
+  G "\n\n" setup
+  assert_eq "$(grep -c '^xdg-open' "$CALLS")" 1 "opened once"
+  assert_contains "$CALLS" "xdg-open https://github.com/login/device" "the address itself, without gh's colours"
+  assert_contains "$T/out" "W D J B - M J H T" "the code, large, through gh's colours"
+  assert_contains "$T/out" "checked: signed in to GitHub as tester" "the sign-in finishes"
+}
+
+guide_github_ctrl_c() {   # A59 AC4: Ctrl-C during the sign-in in a computer: gh stopped, no traceback, one line, exit 130
+  fresh; fakes; signed_in claude; touch "$T/ade-computer" "$T/gh.hang"; export ADE_COMPUTER_MARKER="$T/ade-computer"
+  Gint "\n" "one-time code" setup; rc=$?; assert_eq "$rc" 130 "exit 130, from ade"
+  assert_not_contains "$T/out" "Traceback" "no traceback"; assert_not_contains "$T/out" "KeyboardInterrupt" "nor its name"
+  assert_eq "$(last_line)" "ade: GitHub sign-in stopped; run ade setup when you are ready" "one line says how to come back"
+  assert_not_contains "$T/out" "What now?" "not the menu for a sign-in that failed"
+  [ -s "$T/gh.pid" ] || fail "gh ran"; ! kill -0 "$(cat "$T/gh.pid")" 2> /dev/null || fail "gh is stopped"
 }
 
 guide_installs_claude() {   # review 6: step 1 with Claude Code missing, through the fake installer
@@ -772,6 +860,6 @@ here_summary_names_hub() {   # A50 AC8
   grep -qE "changed +.*Your hub \(~/work/newhub, made in this folder\)" "$T/sum" || { cat "$T/sum"; fail "the summary names the hub and its source"; }
 }
 
-ALL="here_rename_keeps_folder here_resumes_half_made here_name_not_repo_safe here_dotfile_not_empty here_asks_with_ade_hub here_asks_with_default_hub here_makes_this_folder_the_hub here_use_keeps_today here_not_asked_when_not_empty_or_in_hub here_no_terminal_hint hub_new_into_empty_folder here_summary_names_hub tools_other_no_glob tools_step_in_order tools_list_from_recipes tools_connect_picked tools_noted_names_only tools_skip tools_second_run tools_nothing_secret guide_asks_git_identity guide_tools_then_first_save guide_first_save guide_install_fails guide_claude_sign_in_fails guide_gh_fails guide_repo_fails guide_init_fails guide_live_test_fails guide_empty_hint guide_session_fails hub_new_resume_flags guide_computer_relay guide_installs_claude guide_offers guide_resumes guide_choices_forgive guide_github_sign_in hub_new_forgives_and_resumes notice_one_line guide_in_computer guide_happy_path tg_one_bot key_no_paste guide_hostile"
+ALL="guide_github_no guide_computer_asks_nothing guide_computer_browser_yes guide_github_ctrl_c here_rename_keeps_folder here_resumes_half_made here_name_not_repo_safe here_dotfile_not_empty here_asks_with_ade_hub here_asks_with_default_hub here_makes_this_folder_the_hub here_use_keeps_today here_not_asked_when_not_empty_or_in_hub here_no_terminal_hint hub_new_into_empty_folder here_summary_names_hub tools_other_no_glob tools_step_in_order tools_list_from_recipes tools_connect_picked tools_noted_names_only tools_skip tools_second_run tools_nothing_secret guide_asks_git_identity guide_tools_then_first_save guide_first_save guide_install_fails guide_claude_sign_in_fails guide_gh_fails guide_repo_fails guide_init_fails guide_live_test_fails guide_empty_hint guide_session_fails hub_new_resume_flags guide_computer_relay guide_installs_claude guide_offers guide_resumes guide_choices_forgive guide_github_sign_in hub_new_forgives_and_resumes notice_one_line guide_in_computer guide_happy_path tg_one_bot key_no_paste guide_hostile"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok

@@ -1968,9 +1968,10 @@ GH_HOST=github.com
 gh_signed_in() { gh auth status --hostname "$GH_HOST" > /dev/null 2>&1 < /dev/null; }
 gh_account() { gh api user --jq .login 2> /dev/null < /dev/null | head -1 | no_ctl | tr -d ' ' | cut -c1-39; }   # the name, or nothing
 # in an ADE Computer gh's output passes through this relay unchanged (stdin stays the terminal), and the one-time
-# code it prints is shown again in block letters, large enough to copy by hand
+# code it prints is shown again in block letters, large enough to copy by hand. gh cannot prompt there (A59), so it
+# opens nothing: the relay opens the address gh prints, once, with $GH_OPEN when set. Ctrl-C stops gh: exit 130.
 IFS= read -r -d '' GH_RELAY <<'PY' || true
-import fcntl, os, re, select, sys, termios
+import fcntl, os, re, select, signal, subprocess, sys, termios
 F = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-", (
  " ### |#   #|#####|#   #|#   #", "#### |#   #|#### |#   #|#### ", " ####|#    |#    |#    | ####", "#### |#   #|#   #|#   #|#### ",
  "#####|#    |#### |#    |#####", "#####|#    |#### |#    |#    ", " ####|#    |#  ##|#   #| ####", "#   #|#   #|#####|#   #|#   #",
@@ -1985,6 +1986,7 @@ F = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-", (
 def big(c):
     rows = ["  " + " ".join(F[ch].split("|")[r] for ch in c) for r in range(5)]
     return ("\nYour one-time code, large:\n\n" + "\n".join(r.rstrip() for r in rows) + "\n\n  " + " ".join(c) + "\n\n").encode()
+opener = os.environ.pop("GH_OPEN", "")
 m, s = os.openpty()
 try: fcntl.ioctl(s, termios.TIOCSWINSZ, fcntl.ioctl(1, termios.TIOCGWINSZ, b"\0" * 8))
 except OSError: pass
@@ -1993,25 +1995,50 @@ if pid == 0:
     os.close(m); os.dup2(s, 1); os.dup2(s, 2)
     if s > 2: os.close(s)
     os.execvp(sys.argv[1], sys.argv[1:])
-os.close(s); seen = set(); tail = b""
-while True:
-    try: d = os.read(m, 4096)
-    except OSError: break
-    if not d: break
-    os.write(1, d); tail = (tail + d)[-256:]
-    for x in re.finditer(rb"code: ([A-Z0-9]{4}-[A-Z0-9]{4})", tail):
-        if x.group(1) not in seen: seen.add(x.group(1)); os.write(1, big(x.group(1).decode()).replace(b"\n", b"\r\n"))
-_, st = os.waitpid(pid, 0)
-sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 1)
+E = rb"(?:\x1b\[[0-9;]*m)*"   # gh's colours, on a terminal
+st = opened = None
+try:
+    os.close(s); seen = set(); tail = b""
+    while True:
+        try: d = os.read(m, 4096)
+        except OSError: break
+        if not d: break
+        os.write(1, d); tail = (tail + d)[-256:]
+        for x in re.finditer(rb"code: " + E + rb"([A-Z0-9]{4}-[A-Z0-9]{4})", tail):
+            if x.group(1) not in seen: seen.add(x.group(1)); os.write(1, big(x.group(1).decode()).replace(b"\n", b"\r\n"))
+        u = opener and opened is None and re.search(rb"web browser: " + E + rb"(https://github\.com/[^\s\x1b]*)(?=[\s\x1b])", tail)
+        if u:
+            try: opened = subprocess.Popen([opener, u.group(1).decode()], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError: opened = False
+    _, st = os.waitpid(pid, 0)
+    if opened:
+        try: opened.wait(timeout=5)
+        except subprocess.TimeoutExpired: pass
+except KeyboardInterrupt:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    if st is None:
+        try: os.kill(pid, signal.SIGTERM); os.waitpid(pid, 0)
+        except (ProcessLookupError, ChildProcessError): pass
+    sys.exit(130)
+sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 130 if os.WTERMSIG(st) == signal.SIGINT else 1)
 PY
 # github_ready: gh installed (after a yes, from the package manager) and signed in (gh's browser flow), else one line
 # saying how to come back: exit 2 without a terminal or in an agent session, 1 when it did not finish
-# gh_login: GitHub's own sign-in on the person's terminal (GH_LOGIN_BROWSER: in an ADE Computer, what opens the address)
+# gh_login: GitHub's own sign-in on the person's terminal. In an ADE Computer (A59) gh cannot prompt
+# (GH_PROMPT_DISABLED), so ade does what gh's own yes would: the workflow scope and git set to use the sign-in;
+# GH_LOGIN_BROWSER is what opens the address (empty: nothing). Ctrl-C there: one line, exit 130.
 GH_LOGIN_BROWSER=""
 gh_login() {
+  local rc
   if agent_context; then echo "a person signs in to GitHub, at a terminal; an agent cannot"; return 1; fi
-  if in_computer; then GH_BROWSER="${GH_LOGIN_BROWSER:-true}" python3 -I -c "$GH_RELAY" gh auth login --hostname "$GH_HOST" --git-protocol https --web
-  else gh auth login --hostname "$GH_HOST" --git-protocol https --web; fi
+  in_computer || { gh auth login --hostname "$GH_HOST" --git-protocol https --web; return; }
+  trap : INT   # Ctrl-C ends the relay (it stops gh), then ade says how to come back
+  GH_PROMPT_DISABLED=1 GH_BROWSER=true GH_OPEN="$GH_LOGIN_BROWSER" python3 -I -c "$GH_RELAY" \
+    gh auth login --hostname "$GH_HOST" --git-protocol https --web --scopes workflow; rc=$?
+  trap - INT
+  [ "$rc" != 130 ] || { echo; die 130 "GitHub sign-in stopped; run $ASK_AGAIN when you are ready"; }
+  [ "$rc" = 0 ] || return "$rc"
+  gh auth setup-git --hostname "$GH_HOST" < /dev/null || echo "git does not use the GitHub sign-in yet: run gh auth setup-git --hostname $GH_HOST"
 }
 github_ready() {
   if ! command -v gh > /dev/null 2>&1; then
@@ -2032,8 +2059,9 @@ github_ready() {
   echo "This runs GitHub's own sign-in (gh auth login --web): it shows a one-time code"
   echo "to type at github.com/login/device, on this machine or any other device."
   echo "ade never asks for a password or a token, and never sees one."
-  if in_computer; then GH_LOGIN_BROWSER=true   # gh opens nothing unless the person asks for this computer's browser
-    [ -n "${DISPLAY:-}" ] && ask_yn "Open the GitHub address in this computer's browser?" y && GH_LOGIN_BROWSER=xdg-open; fi
+  ask_yn "Sign in to GitHub now?" y || die 1 "GitHub sign-in skipped; your hub needs it: run $ASK_AGAIN when you are ready"
+  if in_computer; then GH_LOGIN_BROWSER=""   # the relay opens nothing unless the person asks for this computer's browser
+    [ -n "${DISPLAY:-}" ] && ask_yn "Type the code in this computer's browser? (no: on another device)" y && GH_LOGIN_BROWSER=xdg-open; fi
   until { gh_login; gh_signed_in; }; do failed gh-sign-in "The GitHub sign-in did not finish; your hub needs GitHub"; done
 }
 
