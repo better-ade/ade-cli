@@ -4622,7 +4622,7 @@ update_check() {   # before a command: what the cache says (no request here), an
   [ -n "$(find "$UPD_DIR/fetching" -maxdepth 0 -mmin +1 2> /dev/null)" ] && rmdir "$UPD_DIR/fetching" 2> /dev/null
   if [ $((now - t)) -ge 86400 ] && mkdir "$UPD_DIR/fetching" 2> /dev/null; then
     echo "$now" > "$UPD_DIR/checked"
-    ( trap '' HUP INT; update_fetch_all; ( metrics_on && metrics_send ); rmdir "$UPD_DIR/fetching" ) < /dev/null > /dev/null 2>&1 &
+    ( trap '' HUP INT; update_fetch_all; ( metrics_daily ); rmdir "$UPD_DIR/fetching" ) < /dev/null > /dev/null 2>&1 &
   fi
   update_auto
   update_banners
@@ -4634,19 +4634,35 @@ update_check() {   # before a command: what the cache says (no request here), an
 METRICS_URL="https://metrics.ade.ardata.tech/v1/day"   # the collector's address: A57b sets the final value
 metrics_url() { if file_urls_ok && [ -n "${ADE_METRICS_URL:-}" ]; then printf '%s' "$ADE_METRICS_URL"; else printf '%s' "$METRICS_URL"; fi; }
 metrics_get() { sed -n "s/^$1=//p" "$CONF_DIR/metrics" 2> /dev/null | head -1; }
-metrics_off_env() { case "${DO_NOT_TRACK:-}" in ""|0|false) ;; *) return 0 ;; esac; case "${ADE_METRICS:-}" in off|OFF|Off|0|no|false) return 0 ;; esac; return 1; }
+metrics_off_env() {   # DO_NOT_TRACK set to anything but empty, 0 or false; ADE_METRICS off, 0, no, false, disabled or none, any case
+  case "${DO_NOT_TRACK:-}" in ""|0|false) ;; *) return 0 ;; esac
+  [ -n "${ADE_METRICS:-}" ] || return 1
+  case "$(printf '%s' "$ADE_METRICS" | tr '[:upper:]' '[:lower:]')" in off|0|no|false|disabled|none) return 0 ;; esac; return 1
+}
 metrics_saved_on() { [ "$(metrics_get consent)" = yes ] && matches "$(metrics_get install)" '^[0-9a-f]{32}$' && matches "$(metrics_get salt)" '^[0-9a-f]{64}$'; }
 metrics_on() { ! metrics_off_env && metrics_saved_on; }
 rand_hex() { od -An -tx1 -N"$1" /dev/urandom 2> /dev/null | tr -d ' \n'; }
 metrics_yesterday() { local t=$(($(date +%s) - 86400)); date -u -d "@$t" +%Y-%m-%d 2> /dev/null || date -u -r "$t" +%Y-%m-%d; }
+metrics_skip() {   # the days up to yesterday are never sent: metrics-sent becomes yesterday, never an earlier day than it holds
+  local y s; y="$(metrics_yesterday)"; s="$(cat "$CONF_DIR/metrics-sent" 2> /dev/null)"
+  matches "$s" '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' && ! [[ $s < $y ]] && return 0   # a yes today keeps today (none of its hours go)
+  echo "$y" | write_conf_file metrics-sent
+}
 metrics_os() { case "$(uname -s)" in Darwin) echo macos ;; Linux) echo linux ;; *) echo other ;; esac; }
-metrics_set() {   # yes | no: yes makes a new install ID and salt, and starts from today (no day before the yes is sent);
-  local i s      # no deletes them and the day sent
+metrics_ver() { local v; v="$(cmd_version)"; printf '%s' "${v#ade }"; }
+# metrics_refused: why the collector refuses this install's report (it takes macos or linux, and an X.Y.Z version), or 1
+metrics_refused() {
+  if [ "$(metrics_os)" = other ]; then echo "this OS (the collector takes macOS and Linux)"
+  elif ! matches "$(metrics_ver)" '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$'; then echo "this version of ade (the collector takes a release, X.Y.Z)"
+  else return 1; fi
+}
+metrics_set() {   # yes | no: yes makes a new install ID and salt, and starts from today, UTC (nothing before the yes is
+  local i s      # sent, not even that day's hours before it); no deletes them and the day sent
   if [ "$1" = yes ]; then
     i="$(rand_hex 16)"; s="$(rand_hex 32)"
     matches "$i" '^[0-9a-f]{32}$' && matches "$s" '^[0-9a-f]{64}$' || die 1 "cannot read /dev/urandom; usage sharing stays off"
     printf 'consent=yes\ninstall=%s\nsalt=%s\n' "$i" "$s" | write_conf_file metrics
-    metrics_yesterday | write_conf_file metrics-sent
+    date -u +%Y-%m-%d | write_conf_file metrics-sent
   else
     echo "consent=no" | write_conf_file metrics; rm -f "$CONF_DIR/metrics-sent"
   fi
@@ -4666,15 +4682,18 @@ metrics_ask() {   # after ade setup's "All set" and a plain ade update: once. En
 metrics_hubs() { ( unset ADE_HUB; cd / && known_hubs ) 2> /dev/null; }   # the hubs ade knows, wherever it runs
 # metrics_report <show|send> <last day sent> <install> <salt>: a "day<TAB>report" line for the last complete UTC day
 # (show), or for each complete day after the last one sent, at most 7, oldest first (send). The token counts come from
-# each known hub's Claude home: assistant records whose cwd is the hub or a folder in it, each message (its id and
-# request id) once. Only the v1 keys; within the collector's limits (models, counts, 200 entries).
+# each known hub's Claude home (a hub without HUB_CLAUDE_CONFIG_DIR: ~/.claude and CLAUDE_CONFIG_DIR when set):
+# assistant records whose cwd is the hub or a folder in it, each message (its id and request id) once. Only the v1 keys;
+# within the collector's limits (models, counts, 200 entries). The IDs go in ADE_METRICS_IDS, never in argv (ps).
 metrics_report() {
-  local h home v pairs=()
-  while IFS= read -r h; do home="$(hub_claude_dir "$h" < /dev/null)"; pairs+=("$h" "${home:-$HOME/.claude}"); done < <(metrics_hubs)
-  v="$(cmd_version)"; v="${v#ade }"
-  python3 -I - "$1" "$2" "$3" "$4" "$v" "$(metrics_os)" ${pairs[@]+"${pairs[@]}"} <<'PY'
+  local h home pairs=()
+  while IFS= read -r h; do home="$(conf_get "$h" HUB_CLAUDE_CONFIG_DIR < /dev/null)"
+    if [ -n "$home" ]; then pairs+=("$h" "$home"); else pairs+=("$h" "$HOME/.claude"); [ -z "${CLAUDE_CONFIG_DIR:-}" ] || pairs+=("$h" "$CLAUDE_CONFIG_DIR"); fi
+  done < <(metrics_hubs)
+  ADE_METRICS_IDS="$3:$4" python3 -I - "$1" "$2" "$(metrics_ver)" "$(metrics_os)" ${pairs[@]+"${pairs[@]}"} <<'PY'
 import datetime, glob, hashlib, hmac, json, os, re, stat, sys
-mode, sent, install, salt, ver, osn = sys.argv[1:7]; args = sys.argv[7:]
+mode, sent, ver, osn = sys.argv[1:5]; args = sys.argv[5:]
+install, _, salt = os.environ.pop("ADE_METRICS_IDS", "").partition(":")
 if mode not in ("show", "send") or not re.fullmatch(r"[0-9a-f]{32}", install) or not re.fullmatch(r"[0-9a-f]{64}", salt) or len(args) % 2:
     sys.exit(2)
 if not re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}", ver): ver = "unknown"
@@ -4694,7 +4713,9 @@ pairs = [(args[i], args[i + 1]) for i in range(0, len(args), 2)]
 homes = {}
 for h, home in pairs:
     home = os.path.expanduser(home)
-    if os.path.isabs(h) and os.path.isabs(home): homes.setdefault(os.path.normpath(home), []).append(h)
+    if os.path.isabs(h) and os.path.isabs(home):
+        hl = homes.setdefault(os.path.normpath(home), [])
+        if h not in hl: hl.append(h)   # CLAUDE_CONFIG_DIR may be ~/.claude itself
 MODEL = re.compile(r"claude(-(opus|sonnet|haiku|instant|latest|[0-9]{1,2}(\.[0-9]{1,2})?|[0-9]{8}))+")
 def model_of(m):   # a model name of Anthropic's own shape (and the collector's: claude-[a-z0-9.-]{1,40}), else other
     return m if isinstance(m, str) and len(m) <= 47 and MODEL.fullmatch(m) else "other"
@@ -4702,9 +4723,10 @@ def count(x): return min(x, CAP) if type(x) is int and x > 0 else 0
 def day_of(ts):
     if not isinstance(ts, str): return None
     if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z", ts): return ts[:10]
-    try: t = datetime.datetime.fromisoformat(ts)
-    except ValueError: return None
-    return t.astimezone(UTC).date().isoformat() if t.tzinfo else None
+    try:
+        t = datetime.datetime.fromisoformat(ts)
+        return t.astimezone(UTC).date().isoformat() if t.tzinfo else None
+    except (ValueError, OverflowError): return None   # out of range in UTC (0001-01-01T00:00:00+14:00): not a day
 want, msgs = set(days), {}
 KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 for home, hubs in homes.items():
@@ -4720,7 +4742,7 @@ for home, hubs in homes.items():
             for line in fh:
                 if '"assistant"' not in line: continue
                 try: r = json.loads(line)
-                except ValueError: continue
+                except (ValueError, RecursionError): continue   # one bad record (nested too deep) never stops the rest
                 if not isinstance(r, dict) or r.get("type") != "assistant" or not isinstance(r.get("message"), dict): continue
                 m, cwd, rid = r["message"], r.get("cwd"), r.get("requestId", "")
                 if not isinstance(m.get("id"), str) or not m["id"] or not isinstance(rid, str) or not isinstance(cwd, str): continue
@@ -4740,24 +4762,35 @@ for day in days:
     rows = sorted((kv for kv in tot.get(day, {}).items() if any(kv[1])), key=lambda kv: (-sum(kv[1]), kv[0]))
     usage = [{"hub": k[0], "model": k[1], "input": v[0], "output": v[1], "cache_write": v[2], "cache_read": v[3]}
              for k, v in sorted(rows[:200])]   # at most 200 entries: those with the most tokens
-    rep = {"v": 1, "install": install, "ade": ver, "os": osn, "day": day, "hubs": min(len(pairs), 1000), "usage": usage}
+    rep = {"v": 1, "install": install, "ade": ver, "os": osn, "day": day, "hubs": min(len({h for h, _ in pairs}), 1000), "usage": usage}
     sys.stdout.write(day + "\t" + json.dumps(rep, separators=(",", ":")) + "\n")
 PY
 }
+metrics_daily() {   # the daily job's part. With DO_NOT_TRACK or ADE_METRICS=off set and a saved yes: those days are
+  # marked sent, never sent later; nothing is read. Else, with a yes: send
+  if metrics_off_env; then ! metrics_saved_on || metrics_skip; return 0; fi
+  metrics_on && metrics_send
+}
+metrics_still() { metrics_on && [ "$(metrics_get install)" = "$1" ]; }   # <install ID>: still on, with the same ID
 metrics_send() {   # in the daily job, with a yes: the complete days not yet sent, oldest first; a failure waits a day
-  local sent day line url
+  local sent day line url id
+  id="$(metrics_get install)"
+  # a report the collector refuses (an OS but macOS and Linux, no X.Y.Z version) is never sent: its days are marked
+  # sent, so they never go later (from another OS or version) and the next days are not held back
+  metrics_refused > /dev/null && { metrics_skip; return 0; }
   sent="$(cat "$CONF_DIR/metrics-sent" 2> /dev/null)"
   matches "$sent" '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' || { metrics_yesterday | write_conf_file metrics-sent; return 0; }
-  metrics_report send "$sent" "$(metrics_get install)" "$(metrics_get salt)" | while IFS="$TAB" read -r day line; do
-    metrics_on || break
+  metrics_report send "$sent" "$id" "$(metrics_get salt)" | while IFS="$TAB" read -r day line; do
+    metrics_still "$id" || break   # off, or off and on again (a new ID) while this job sends: stop
     url="$(metrics_url)"; case "$url" in https://*) ;; *) break ;; esac
     printf '%s' "$line" | curl -q -fsS --max-time 5 --proto =https --proto-redir =https -H 'content-type: application/json' \
       --data-binary @- -o /dev/null "$url" > /dev/null 2>&1 || break
+    metrics_still "$id" || break   # never a day marked sent over a new yes's
     echo "$day" | write_conf_file metrics-sent
   done
 }
 cmd_metrics() {
-  local usage="usage: ade metrics [status | show | on | off]" i s out
+  local usage="usage: ade metrics [status | show | on | off]" i s out why
   [ $# -le 1 ] || die 2 "$usage"
   case "${1-status}" in
     status)
@@ -4772,7 +4805,8 @@ cmd_metrics() {
         echo "ade: usage sharing is off: the install and hub IDs below are made up for this view and not kept" >&2; fi
       out="$(metrics_report show "" "$i" "$s")" || die 1 "cannot read the usage (python3)"
       printf '%s\n' "${out#*"$TAB"}"
-      echo "ade: the report for $(metrics_yesterday) (UTC), as it would be sent; nothing was sent" >&2 ;;
+      echo "ade: the report for $(metrics_yesterday) (UTC), as it would be sent; nothing was sent" >&2
+      if why="$(metrics_refused)"; then echo "ade: never sent from $why" >&2; fi ;;
     on)
       tty_ready "metrics on"
       if metrics_saved_on; then echo "usage sharing: already on (the same install ID; ade metrics off stops it)"

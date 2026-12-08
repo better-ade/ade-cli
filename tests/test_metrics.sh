@@ -16,9 +16,10 @@ mfix() {   # fresh, the fakes, and the days: D0 today (UTC), D1 yesterday (the l
 printf '%s\n' "$*" >> "$FT/curl.log"
 case " $* " in *" --data-binary "*) ;; *) exit 22 ;; esac   # anything but a report: never the network
 body="$(cat)"; printf '%s\n' "$body" >> "$FT/sent"
-[ ! -f "$FT/curl.fail" ] || exit 28
+[ ! -x "$FT/curl.hook" ] || "$FT/curl.hook"   # a test's step during a send (it removes itself)
+[ ! -f "$FT/curl.fail" ] || { echo "curl: (28) Operation timed out after 5000 milliseconds" >&2; exit 28; }   # as -S shows it
 STUB
-  printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$FT/py.log"\nexec "%s" "$@"\n' "$PY" > "$F/python3"
+  printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$FT/py.log"\n[ ! -x "$FT/py.hook" ] || case "$*" in "-I - send "*) "$FT/py.hook" ;; esac   # a test step before the reader\nexec "%s" "$@"\n' "$PY" > "$F/python3"
   printf '#!/bin/bash\nexit 0\n' > "$F/claude"   # ade update's Claude Code step: never the real one
   chmod +x "$F"/*; export PATH="$F:$PATH0"
   local i; for i in 0 1 2 3 4 5 6 7 8 9 10; do eval "D$i=\"\$(utc_day $i)\""; done
@@ -131,20 +132,21 @@ metrics_ask_once() {   # AC1
 
 metrics_off_wins() {   # AC2
   mfix; hub_at "$T/x/hub" "$T/chome"; rec "$T/chome/projects/p/a.jsonl" "$T/x/hub" "$D1" m1 r1 claude-opus-5-5 1 2 3 4
-  local e; for e in DO_NOT_TRACK=1 ADE_METRICS=off; do
+  local e; for e in DO_NOT_TRACK=1 ADE_METRICS=off ADE_METRICS=NO ADE_METRICS=FALSE; do
     rm -f "$C"; (export "${e?}"; pty_run "y\n" "$BASH" "$ADE" update) > "$T/out" 2>&1
     assert_not_contains "$T/out" "Share usage" "$e: not asked"; [ ! -e "$C" ] || fail "$e: nothing saved"
   done
-  say_yes; echo "$D2" > "$S"
-  for e in DO_NOT_TRACK=1 ADE_METRICS=off; do
-    : > "$T/py.log"; job "$e"; assert_eq "$(reports)" 0 "$e after a yes: nothing sent"
+  job ADE_METRICS=off; [ ! -e "$S" ] || fail "without a yes, the job marks nothing"
+  say_yes; job ADE_METRICS=off; assert_eq "$(cat "$S")" "$D0" "the mark never goes back: the yes's own day is never sent"
+  for e in DO_NOT_TRACK=1 ADE_METRICS=off ADE_METRICS=NO ADE_METRICS=FALSE ADE_METRICS=Disabled ADE_METRICS=none; do
+    echo "$D2" > "$S"; : > "$T/py.log"; job "$e"; assert_eq "$(reports)" 0 "$e after a yes: nothing sent"
+    assert_eq "$(cat "$S")" "$D1" "$e: the days it was set are marked sent, never sent later"
     assert_not_contains "$T/py.log" "$T/chome" "$e: nothing read"
     env "$e" bash "$ADE" metrics show > "$T/show" 2> "$T/show.err"; assert_eq "$?" 0 "$e: show"
     [ ! -s "$T/show" ] || fail "$e: show prints no report"; assert_contains "$T/show.err" "off" "$e: says it is off"
     assert_not_contains "$T/py.log" "$T/chome" "$e: show read nothing"
     env "$e" bash "$ADE" metrics status > "$T/st"; assert_contains "$T/st" "off" "$e: status says off"
   done
-  assert_eq "$(cat "$S")" "$D2" "no day was marked sent"
   # no variable or file turns it on
   for e in ADE_METRICS=on ADE_METRICS=1 ADE_METRICS=yes DO_NOT_TRACK=0; do
     bash "$ADE" metrics off > /dev/null; : > "$T/py.log"; job "$e"; assert_eq "$(reports)" 0 "$e: nothing sent"
@@ -261,6 +263,29 @@ assert len(u) == 200, len(u)
 assert "claude-opus-7" not in [x["model"] for x in u], "the pair with the fewest tokens is dropped"
 assert [x["model"] for x in u].count("other") == 1 and all(x["input"] >= 10 ** 12 - 1000 for x in u)
 PY
+  # a hub with no Claude home of its own: ~/.claude, and also the CLAUDE_CONFIG_DIR of what started the job (a service
+  # or cron start has another); a message in both counts once, and the hub once
+  mfix; A="$T/x/hub"; hub_at "$A"; p="$HOME/.claude/projects/p/a.jsonl"
+  rec "$p" "$A" "$D1" m1 r1 claude-opus-5-5 1 2 3 4; rec "$p" "$A" "$D1" m3 r3 claude-opus-5-5 100 0 0 0   # ~/.claude only
+  rec "$T/cc/projects/p/a.jsonl" "$A" "$D1" m1 r1 claude-opus-5-5 1 2 3 4   # the same message in both homes
+  rec "$T/cc/projects/p/a.jsonl" "$A" "$D1" m2 r2 claude-opus-5-5 10 0 0 0
+  say_yes; echo "$D2" > "$S"; job CLAUDE_CONFIG_DIR="$T/cc"; v1_ok "$T/sent"
+  "$PY" - "$T/sent" <<'PY' || fail "both homes of a hub with none of its own: $(cat "$T/sent")"
+import json, sys
+r = json.loads(open(sys.argv[1]).read())
+assert r["hubs"] == 1, "one hub, however many homes"
+assert [(u["input"], u["output"], u["cache_write"], u["cache_read"]) for u in r["usage"]] == [(111, 2, 3, 4)], r["usage"]
+PY
+  # one bad record never stops the report: a timestamp out of range, a line nested too deep
+  printf '{"type":"assistant","cwd":"%s","timestamp":"0001-01-01T00:00:00+14:00","requestId":"rx","message":{"id":"mx","model":"claude-opus-5-5","usage":{"input_tokens":7}}}\n' "$A" >> "$p"
+  "$PY" -c 'import sys; n = 10 ** 6; sys.stdout.write("{\"type\":\"assistant\",\"x\":" + "[" * n + "]" * n + "}\n")' >> "$p"
+  rec "$p" "$A" "$D1" m4 r4 claude-opus-5-5 1000 0 0 0   # a good record after them
+  bash "$ADE" metrics show > "$T/show" 2> "$T/show.err" || { cat "$T/show.err"; fail "a bad record: the report is still built"; }
+  "$PY" - "$T/show" <<'PY' || fail "a bad record: the others are counted: $(cat "$T/show")"
+import json, sys
+u = json.loads(open(sys.argv[1]).read())["usage"]
+assert [(x["input"], x["output"], x["cache_write"], x["cache_read"]) for x in u] == [(1101, 2, 3, 4)], u
+PY
 }
 
 metrics_nothing_personal() {   # AC6
@@ -274,6 +299,11 @@ metrics_nothing_personal() {   # AC6
     ! grep -qiF -- "$w" "$T/sent" "$T/show" || fail "[$w] is in what is sent: $(cat "$T/sent")"
   done
   grep -qF '"model":"other"' "$T/sent" || fail "a model name ade does not know is sent as other"
+  # the install ID and the salt are never in a command line (ps shows those to every user): the python3 wrapper logs
+  # each call's arguments, the reader's among them
+  assert_contains "$T/py.log" "$P" "(the reader's arguments are in the log)"
+  assert_not_contains "$T/py.log" "$(get install)" "the install ID is in no command line"
+  assert_not_contains "$T/py.log" "$(get salt)" "nor the salt"
 }
 
 metrics_send_daily() {   # AC7
@@ -282,7 +312,10 @@ metrics_send_daily() {   # AC7
   u="$(sed -n 's/^METRICS_URL="\([^"]*\)".*/\1/p' "$ADE")"
   job; assert_eq "$(reports)" 0 "no answer: nothing sent"; assert_not_contains "$T/py.log" "$T/chome" "nothing read"
   bash "$ADE" metrics off > /dev/null; job; assert_eq "$(reports)" 0 "no: nothing sent"; assert_not_contains "$T/py.log" "$T/chome" "nothing read"
-  say_yes; job; assert_eq "$(reports)" 0 "the days before the yes are never sent"; assert_eq "$(cat "$S")" "$D1" "it starts from today"
+  say_yes; job; assert_eq "$(reports)" 0 "the days before the yes are never sent"
+  assert_eq "$(cat "$S")" "$D0" "it starts from today: not even today's hours before the yes go"
+  echo "$D3" > "$S"; job ADE_NO_UPDATE_CHECK=1; [ ! -e "$HOME/.config/ade/updates/checked" ] || fail "ADE_NO_UPDATE_CHECK=1: no daily job"
+  assert_eq "$(reports)" 0 "ADE_NO_UPDATE_CHECK=1: no report"; assert_eq "$(cat "$S")" "$D3" "and nothing marked"
   echo "$D10" > "$S"; job
   assert_eq "$(sent_days)" "$D7 $D6 $D5 $D4 $D3 $D2 $D1" "complete days not yet sent, at most 7, oldest first"
   assert_eq "$(cat "$S")" "$D1" "marked sent"; assert_eq "$(grep -c -- --data-binary "$T/curl.log")" 7 "one send a day"
@@ -296,8 +329,36 @@ metrics_send_daily() {   # AC7
   assert_eq "$(reports)" 0 "only in the daily job: not again the same day"
   touch "$T/curl.fail"; : > "$T/curl.log"; job; assert_eq "$(grep -c -- --data-binary "$T/curl.log")" 1 "a failure stops the day's sending"
   assert_eq "$(cat "$S")" "$D3" "nothing marked sent"
-  assert_eq "$(grep -v '^ade: test mode ' "$T/job.out" | grep -ciE 'metrics|usage|curl')" 0 "a failure is silent"
+  # curl's own error (-S) would reach the command's output, job.out, were the job not silent
+  assert_contains "$T/sent" "\"day\":\"$D2\"" "(curl was called and failed)"; assert_not_contains "$T/job.out" "curl: (28)" "a failure is silent"
   rm "$T/curl.fail"; : > "$T/sent"; job; assert_eq "$(sent_days)" "$D2 $D1" "retried the next day"; assert_eq "$(cat "$S")" "$D1" "then marked"
+  # ade metrics off, then on, while the job sends: it stops, and never marks a day sent over the new yes's. $T/flip
+  # does it (once: it removes itself), from inside the first send (curl.hook) or before the reader runs (py.hook)
+  printf '#!/bin/bash\nrm -f "$0"; . "%s/tests/helpers.sh"\nbash "$ADE" metrics off > /dev/null\npty_run "" "$BASH" "$ADE" metrics on > "$FT/flip.out" 2>&1\n' "$REPO" > "$T/flip"
+  chmod +x "$T/flip"; local i0; i0="$(get install)"; : > "$T/sent"; echo "$D4" > "$S"; cp "$T/flip" "$T/curl.hook"; job
+  assert_contains "$T/flip.out" "usage sharing: on" "(off, then on, during the first send)"; [ "$(get install)" != "$i0" ] || fail "(a new ID)"
+  assert_eq "$(sent_days)" "$D3" "the job stops at the next day: no report of the old ID after the new yes"
+  assert_contains "$T/sent" "\"install\":\"$i0\"" "(the one sent was the old ID's)"
+  assert_eq "$(cat "$S")" "$D0" "the new yes's day stays: the old send marks nothing"
+  i0="$(get install)"; : > "$T/sent"; : > "$T/flip.out"; echo "$D4" > "$S"; cp "$T/flip" "$T/py.hook"; job
+  assert_contains "$T/flip.out" "usage sharing: on" "(off, then on, while the report is read)"; [ "$(get install)" != "$i0" ] || fail "(a new ID)"
+  assert_eq "$(reports)" 0 "the old ID's reports, read before the new yes, are never sent"
+  assert_eq "$(cat "$S")" "$D0" "and nothing is marked over the new yes's day"
+  # the collector takes macos or linux and an X.Y.Z version: anything else is never sent, and its days are marked sent
+  # (they never go later, from another OS or version, and the next days are not held back)
+  printf '#!/bin/bash\ncase "${1:-}" in ""|-s) echo FreeBSD ;; *) exec "%s" "$@" ;; esac\n' "$(command -v uname)" > "$F/uname"
+  chmod +x "$F/uname"; : > "$T/sent"; job; assert_eq "$(cat "$S")" "$D0" "FreeBSD: the mark never goes back over the yes's day"
+  : > "$T/py.log"; echo "$D3" > "$S"; job
+  assert_eq "$(reports)" 0 "FreeBSD: nothing sent"; assert_eq "$(cat "$S")" "$D1" "FreeBSD: the days are marked sent"
+  assert_not_contains "$T/py.log" "$T/chome" "FreeBSD: nothing read"
+  bash "$ADE" metrics show > "$T/show" 2> "$T/show.err"; assert_contains "$T/show" '"os":"other"' "FreeBSD: show prints the report"
+  assert_contains "$T/show.err" "never sent from this OS" "and says it is never sent"
+  rm "$F/uname"; mkdir "$T/copy"; cp "$ADE" "$T/copy/ade"; ADE="$T/copy/ade"   # a copy with no VERSION beside it
+  : > "$T/py.log"; echo "$D3" > "$S"; job
+  assert_eq "$(reports)" 0 "no X.Y.Z version: nothing sent"; assert_eq "$(cat "$S")" "$D1" "no version: the days are marked sent"
+  assert_not_contains "$T/py.log" "$T/chome" "no version: nothing read"
+  bash "$ADE" metrics show > "$T/show" 2> "$T/show.err"; assert_contains "$T/show" '"ade":"unknown"' "no version: show prints the report"
+  assert_contains "$T/show.err" "never sent from this version" "and says it is never sent"
 }
 
 metrics_url_fixed() {   # AC8
