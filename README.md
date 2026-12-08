@@ -453,6 +453,7 @@ Nothing is Done because an agent says so. The verification command, agreed in th
 | `ade view <path[:line[:col]]>` | Code at the line (`bat`, else `less -N`), Markdown (`glow`, else plain), images (chafa or the terminal's protocol on iTerm2, WezTerm, kitty, Ghostty; else its size), PDFs (page images on a graphics terminal, else `pdftotext` text; `n`/`p` page, `g` go to, `/` search); `o`, `f`, `y`, `c`; `--code` and `ADE_VIEWER=code` open Visual Studio Code | **built** (A15) |
 | `ade shot url <address>` · `ade shot screen` · `ade shot agent <name>` | Screenshots as proof ([A20](docs/stories/A20-screenshots.md)): a page through the hub's headless Chromium (`--full-page`, `--width W`; http, https, or a file inside the project), the whole screen (asks first; `--yes-screen`), or an agent's tab in `ade ui` with keys hidden. Saved as `.ade/evidence/<date>/<time>-<name>.png` with a `.txt` beside it; `--name N`; `--tg [caption]` sends it to you on Telegram when the bot is locked to you | **built** (A20) |
 | `ade setup --tools [required\|extras]` | Install what is missing (git, python3, tmux, gh, gitleaks, node on macOS; the viewer extras yazi, bat, glow, poppler, chafa and Visual Studio Code) with Homebrew or apt, after one yes at a terminal; bun from its own pinned release (sha256 checked, into `~/.bun/bin`, no Homebrew), after its own yes; node on Linux from nodejs.org (node 24.22.3, sha256 pinned, into `~/.local/node`, never apt's), after its own yes; Chromium from the pinned Playwright MCP, after its own yes (A53); `ade doctor` lists each tool | **built** (A15) |
+| `ade metrics [status \| show \| on \| off]` | Usage sharing, off until you say yes ([Usage metrics](#usage-metrics)): `status`, `show` (the exact report for the last complete UTC day; nothing is sent), `on` (at a terminal only), `off` (deletes the install ID and the salt) | **built** (A57) |
 | `ade update [--check \| --rollback \| --auto on\|off]` | ade itself (download, sha256 against the release's `release.json`, checked in a temp folder, the old one kept as `.ade.prev`, one rename; `--rollback` swaps them back), the hub (`git pull --ff-only`, `bin/method sync`; a hub with no `bin/update`, at a terminal: ade-brain's newest release runs its updater on it, which asks first, A37), ade-skills plugins, Claude Code, `ade ui` reloaded in place; nothing is stopped; one notify line | **built** (A11, A37) |
 
 Exit codes: `0` success, `1` a failure while working (a fetch or a copy), `2` a usage problem or a missing hub, script
@@ -472,6 +473,7 @@ or tool. A hub command exits with whatever the hub's script returns.
 | `ADE_HOOK_BIN` | set by the ADE app | What `ade open` hands off to |
 | `ADE_NO_UPDATE_CHECK` | unset | `1`: no daily release check (no request) |
 | `ADE_NO_AUTO_UPDATE` | unset | `1`: a new ade-cli release is announced, never installed by itself |
+| `DO_NOT_TRACK`, `ADE_METRICS` | unset | `DO_NOT_TRACK=1` or `ADE_METRICS=off`: no usage report is read or sent, whatever you answered ([Usage metrics](#usage-metrics)) |
 | `ADE_EDITOR` | unset (`code`; a JetBrains launcher in a JetBrains terminal) | The editor `c` opens: `code`, a JetBrains launcher, or a command with `{path}` ([Use it beside your IDE](#use-it-beside-your-ide)) |
 | `ADE_UI_MOUSE`, `ADE_UI_ARROWS` | `on` | `off`: `ade ui` leaves tmux's mouse off and hides its buttons ([Use it with the mouse](#use-it-with-the-mouse)), or drops `prefix Left/Right` (also read from `~/.config/ade/ui`) |
 
@@ -537,6 +539,31 @@ In plain words:
   `trash`; Linux: `~/.local/share/ade/trash/<hub>-<UTC time>/`) and prints how to put it back.
 - **Pinned, not floating.** The method and the registry are copied at fixed tags, so a change upstream reaches your
   projects only when you move the pin.
+
+## Usage metrics
+
+Off until you say yes ([A57](docs/stories/A57-ade-counts-usage-only-after-a-yes.md)). `ade setup` (after "All set")
+and the next `ade update` ask once, at a terminal. Enter, `n`, no terminal or an agent session is no, and ade does not
+ask again.
+
+With a yes, ade sends one report a day, for the complete UTC days not sent yet (at most 7), to ADE's own collector over
+https. Its keys, and nothing else:
+
+- `v`: the report's version, `1`.
+- `install`: a random install ID (16 random bytes), made at your yes.
+- `ade`: ade's version. `os`: `macos` or `linux`. `day`: the UTC day counted.
+- `hubs`: how many hubs ade knows.
+- `usage`: one entry per hub and model, with these keys:
+  - `hub`: a hub ID, an HMAC of the hub's path with a random salt that never leaves your machine.
+  - `model`: the Claude model name, or `other`.
+  - `input`, `output`, `cache_write`, `cache_read`: token counts from that hub's Claude Code transcripts.
+
+Never a name, a path, a prompt, code, a key, an email or a branch.
+
+- `ade metrics show` prints the exact report for yesterday and sends nothing.
+- `ade metrics off` stops it and deletes the install ID and the salt.
+- `ade metrics on` turns it on.
+- `DO_NOT_TRACK=1` or `ADE_METRICS=off` in your environment always wins: nothing is read or sent.
 
 ## The better-ade repos
 
