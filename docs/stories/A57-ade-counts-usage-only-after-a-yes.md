@@ -83,3 +83,85 @@ read and nothing is sent.
 - The website's privacy line (a W story).
 - Gemini tokens.
 - Asking in Telegram. With no terminal the answer is No; a Telegram ask can come with U8's relay.
+
+## Verification
+The reviewer re-ran the gate after the one fix round on 2026-12-08:
+- **Commit:** f28d715, on top of 862d18a, branch `a57-usage-metrics`.
+- **Conditions:** a clean tree; started once no other suite was running.
+- **Review:** high risk, so the build's thorough review plus one adversarial pass on 862d18a. That pass found:
+  - M1, material: ade could send reports the collector refuses (`os` `other`, `ade` `unknown`).
+  - m1 to m9, minor.
+- **This gate:** it reviewed the fix round.
+
+**Not to merge yet.** `METRICS_URL` (`ade`, the `METRICS_URL=` line) is still a placeholder,
+`https://metrics.ade.ardata.tech/v1/day`. The PR merges only once A57b's deployed address is in, and the gate passes on
+that commit. test_metrics.sh's `metrics_url_fixed` needs that line to keep its `# … A57b` comment and a lowercase host.
+
+`bash tests/run.sh`, run by the reviewer (never the builder), took 1803 s: EXIT=0, 29 of 29 files "ok", no FAIL line, and
+the real `~/.config/ade` unchanged (run.sh's own check).
+```
+bash 5.3.20(1)-release (/opt/homebrew/bin/bash)
+ok    test_ade.sh
+ok    test_bun.sh
+ok    test_claude.sh
+ok    test_clean.sh
+ok    test_connect.sh
+ok    test_docs.sh
+ok    test_files.sh
+ok    test_guide.sh
+ok    test_hostile.sh
+ok    test_hub.sh
+ok    test_keys.sh
+ok    test_metrics.sh
+ok    test_nohub.sh
+ok    test_orchestrator.sh
+ok    test_project.sh
+ok    test_prompts.sh
+ok    test_releases.sh
+ok    test_restore.sh
+ok    test_setup.sh
+ok    test_shot.sh
+ok    test_skills.sh
+ok    test_style.sh
+ok    test_telegram.sh
+ok    test_ubuntu.sh
+ok    test_ui.sh
+ok    test_update.sh
+ok    test_web.sh
+ok    test_work.sh
+ok    test_writes.sh
+```
+The first gate, on 862d18a, also passed: EXIT=0, 29 of 29 "ok".
+
+Other checks on f28d715:
+- `bash tests/lint.sh`: "lint: ok (and a planted warning fails)", exit 0 (shellcheck 0.11.0).
+  `shellcheck -S warning tests/test_metrics.sh` is clean.
+- gitleaks 8.30.1 on origin/main..f28d715: 2 commits scanned, no leaks found.
+- No AI attribution in either commit.
+
+Each acceptance criterion has a real test in `tests/test_metrics.sh` (AC1 to AC9), and AC10 is this gate.
+
+The fix round: each finding is fixed and has a named test:
+- M1 and m2, m3, m7, m9: `metrics_send_daily`.
+- m1, m2: `metrics_off_wins`.
+- m4, m5: `metrics_counts`.
+- m6: `metrics_nothing_personal`.
+- m8 is in docs: `.ade/context/usage-metrics.md` and README's `ADE_NO_UPDATE_CHECK` row.
+
+The reviewer ran 13 mutations, each on a scratch copy of f28d715 with its test function run. All 13 were caught:
+- **M1:** with no refused-report skip, two reports were sent from FreeBSD.
+- **m1:** a case-sensitive `ADE_METRICS` check let `NO` ask.
+- **m2:** no marking under the off variable.
+- **`metrics_skip`:** moving the mark back.
+- **m3:** the before-send check. Separately, the after-send check.
+- **m4:** the second home. Separately, the distinct-hub count.
+- **m5:** overflow. Separately, recursion: on Python 3.9.6 and on 3.14.
+- **m6:** the IDs in argv.
+- **m7:** the yes marking yesterday.
+
+Two unmutated baselines passed, one of them on Python 3.9.6.
+
+Minor follow-ups (not blocking):
+- **A `metrics-sent` in the future is kept.** Examples: a clock running ahead at the yes, or a hand-written `2026-99-99`. Nothing is sent until that day. A shaped non-date (like `2026-99-99`) is never repaired: the reader exits 2 every day. This is privacy-safe; it only loses counts.
+- **The README's `os` line** does not say that other OSes, and copies with no X.Y.Z version, send nothing. The contract says so.
+- **An `ade metrics off` during a send** cannot stop the report already in flight. Only the microseconds between the after-send check and the mark remain unguarded.
