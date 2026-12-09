@@ -1,12 +1,12 @@
 orc┌──────────────────────────────────────────────────────────────────────┐
    │ade files · hub                                                       │
    │.claude/                    │ settings.json                           │
+   │.local/                                                               │
    │bin/                                                                  │
    │ops/                                                                  │
    │projects/                                                             │
    │hub.conf                                                              │
    │PLAN.md                                                               │
-   │                                                                      │
    │                                                                      │
    │                                                                      │
    │                                                                      │

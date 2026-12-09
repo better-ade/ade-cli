@@ -12,7 +12,7 @@ farm() {   # $T/sys: the system's commands without the ones faked here
   python3 - "$T/sys" "$(command -v python3)" "$(command -v git)" <<'PY'
 import os, sys
 d = sys.argv[1]; os.makedirs(d, exist_ok=True)
-skip = set("code bun curl wget sysctl gitleaks claude gh brew apt-get apt sudo uname open xdg-open tmux yazi bat batcat glow pdftotext pdftoppm chafa "
+skip = set("code bun node npx curl wget sysctl gitleaks claude gh brew apt-get apt sudo uname open xdg-open tmux yazi bat batcat glow pdftotext pdftoppm chafa "
            "security pass gpg pbcopy xclip xsel wl-copy".split())
 for name, target in (("python3", sys.argv[2]), ("git", sys.argv[3])):
     os.symlink(target, os.path.join(d, name))
@@ -31,7 +31,7 @@ PY
 # status names neither the lock nor the mode), $W/status.raw (the status lines after the first, as given),
 # $W/<name>.fail (a fake fails once per line of it, that line on stderr; brew prints the whole file)
 world() {
-  fresh; F="$T/fakebin"; W="$T/tg"; H="$T/hub"; mkdir -p "$F" "$W" "$T/cwd"; farm
+  fresh; F="$T/fakebin"; W="$T/tg"; H="$T/hub"; mkdir -p "$F" "$W" "$T/cwd"; : > "$T/cwd/notes.txt"; farm   # A50: a folder with a file, so setup is not asked about making it the hub
   export ADE_SKILLS_REPO="$T/no-ade-skills"   # A23: the guide's tools step never fetches recipes from the network here
   export CALLS="$T/calls" ENVS="$T/envs" FT="$T" ADE_HUB="$H" ADE_TG_WAIT=1; : > "$CALLS"; : > "$ENVS"
   printf 'fails() { [ -s "$FT/tg/$1" ] || return 1; head -1 "$FT/tg/$1" >&2; sed 1d "$FT/tg/$1" > "$FT/tg/$1.n"; mv "$FT/tg/$1.n" "$FT/tg/$1"; }\n' > "$T/fails.sh"
@@ -95,7 +95,7 @@ echo "==> Pouring ${*: -1}"
 STUB
   printf '#!/bin/bash\nif [ $# -eq 0 ] || [ "$1" = -s ]; then echo "${FAKE_OS:-Darwin}"; else exec "%s" "$@"; fi\n' "$(command -v uname)" > "$F/uname"
   local c; for c in bun tmux gh gitleaks yazi bat glow pdftotext pdftoppm chafa code; do printf '#!/bin/bash\nexit 0\n' > "$F/$c"; done
-  chmod +x "$F"/* "$H/bin/"*; bun_fakes
+  chmod +x "$F"/* "$H/bin/"*; bun_fakes; browser_fakes   # A53: node and Chromium there
 }
 plugin_there() { mkdir -p "$HOME/.claude/plugins"; echo '{"plugins": {"telegram@claude-plugins-official": [{"scope": "user", "version": "0.0.6"}]}}' > "$HOME/.claude/plugins/installed_plugins.json"; }
 token_there() { echo "telegram=$TOKEN" > "$T/keystore"; }
@@ -419,6 +419,20 @@ tools_report_brew_failures() {   # the same two failures in ade setup --tools, a
   FAKE_OS=Linux talk "y\n" setup --tools required; grep -qE "^apt-get install -y tmux gitleaks$" "$CALLS" || { cat "$CALLS" "$T/out"; fail "apt has gitleaks (Ubuntu 24.04)"; }
 }
 
-ALL="tg_token_asked_once tg_full_run tg_lock_then_auto tg_lock_line_exact tg_one_step_at_a_time tg_resumes tg_states tg_steps_fail tg_bun_fails tools_report_brew_failures"
+tg_bot_dropped() {   # A51: paired, the session runs, the bot dropped: restart it, never the first step again
+  world; person; token_there; plugin_there
+  echo pairing > "$W/access"; echo ", channel not connected (the bot stopped: bin/chat logs)" > "$W/running"
+  talk "\n\nlater\n" setup --telegram; rc=$?; assert_eq "$rc" 0 "later ends the step"
+  assert_not_contains "$T/out" "open a second terminal" "the session runs: never the first step's text"
+  for s in "Your turn: your bot is not connected to the session in your other window" "(the hub says: the bot stopped: bin/chat logs)." "In that window type /exit, then:" "  cd $H && bin/chat start"; do assert_contains "$T/out" "$s" "the step: $s"; done
+  assert_contains "$T/out" "The session runs, but your bot has not connected to it yet" "Enter with the bot still gone: said"
+  assert_eq "$(last_line)" "Telegram is not finished: restart your bot's session, then ade setup --telegram" "what is left"
+  no_wall; fits
+  talk "!: > $W/running\n\nstop\n" setup --telegram
+  assert_contains "$T/out" "checked: the session is running, with your bot connected" "the bot back: checked"
+  assert_contains "$T/out" "  /telegram:access policy allowlist" "then the next step"
+}
+
+ALL="tg_token_asked_once tg_full_run tg_lock_then_auto tg_lock_line_exact tg_one_step_at_a_time tg_resumes tg_states tg_steps_fail tg_bun_fails tools_report_brew_failures tg_bot_dropped"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok

@@ -427,6 +427,466 @@ diagrams_setup() {   # story U6 AC8: ade setup --diagrams fetches the pinned mer
   bash "$ADE" setup --diagrams x > /dev/null 2>&1; assert_eq "$?" 2 "a usage error"
 }
 
-ALL="diagrams_setup check_matches_work live_limit live_not_signed_in live_other_error live_go_on live_hostile sign_in_fails key_store_fails telegram_fails live_test_temp_safety exported_names_cleared ready_whole_line top_keeps_allowed failed_asks_key_again guided_default_mode other_hub_errors_pass reasons_scrubbed gemini_account hidden_on_a_pty installer_asks_first account_signin key_only_on_stdin glm_needs_live_check hub_when_missing guided_session check_changes_nothing top_first_only_one focus_multi_live_tests no_gpt_or_codex telegram_step test_reruns"
+# story A53: the agents' browser. A world where every tool is there but what a check takes away: $T/sys (the system's
+# commands without the ones faked here), a finished hub, and fakes in $F that log "name args" to $CALLS: uname
+# (FAKE_OS, FAKE_CPU), node (-p answers ${FAKE_NODE:-22}, --version v${FAKE_NODE:-22}.0.0), npx (puts a fake Chromium
+# under $PLAYWRIGHT_BROWSERS_PATH, a temp folder), brew and apt-get (installing node puts node and npx in $F), sudo
+# (runs the rest), curl (a file:// URL goes to the real curl, any other fails). Never a real npx, brew, apt-get or sudo,
+# never the network, never a real Chromium.
+browser_farm() {
+  python3 - "$T/sys" "$(command -v python3)" "$(command -v git)" <<'PY'
+import os, sys
+d = sys.argv[1]; os.makedirs(d, exist_ok=True)
+skip = set("node npx npm nodejs bun gitleaks claude gh brew apt-get apt sudo uname open xdg-open tmux yazi bat batcat glow pdftotext "
+           "pdftoppm chafa code security pass gpg pbcopy xclip xsel wl-copy".split())
+for name, target in (("python3", sys.argv[2]), ("git", sys.argv[3])):
+    os.symlink(target, os.path.join(d, name))
+for src in ("/usr/bin", "/bin", "/usr/sbin", "/sbin"):
+    try: names = os.listdir(src)
+    except OSError: continue
+    for n in names:
+        p = os.path.join(d, n)
+        if n not in skip and not os.path.lexists(p) and os.access(os.path.join(src, n), os.X_OK):
+            os.symlink(os.path.join(src, n), p)
+PY
+}
+browser_world() {   # [nonode]: node and npx missing too (by default they are there, node new enough)
+  fresh; F="$T/fakebin"; H="$T/hub"; mkdir -p "$F" "$T/cwd"; : > "$T/cwd/notes.txt"; browser_farm   # A50: a folder with a file
+  export CALLS="$T/calls" FT="$T" ADE_HUB="$H" PLAYWRIGHT_BROWSERS_PATH="$T/pw" ADE_SKILLS_REPO="$T/no-ade-skills"; : > "$CALLS"
+  unset FAKE_OS FAKE_CPU
+  make_hub "$H" acme; printf 'HUB_NAME=acme\nHUB_ROOT_PROVIDER=anthropic\n' > "$H/hub.conf"; mkdir -p "$H/projects/web"
+  printf '#!/bin/bash\nexit 0\n' > "$H/bin/keys"; printf '#!/bin/bash\nexit 0\n' > "$H/bin/chat"; printf '#!/bin/bash\nexit 0\n' > "$H/bin/doctor"
+  printf '#!/bin/bash\n[ "$1" != api ] || echo tester\n' > "$F/gh"
+  local c; for c in claude tmux gitleaks bun yazi bat glow pdftotext pdftoppm chafa code; do printf '#!/bin/bash\nexit 0\n' > "$F/$c"; done
+  printf '#!/bin/bash\ncase "${1:-}" in ""|-s) echo "${FAKE_OS:-Darwin}" ;; -m) echo "${FAKE_CPU:-arm64}" ;; *) exec "%s" "$@" ;; esac\n' "$(command -v uname)" > "$F/uname"
+  cat > "$T/npx" <<'STUB'
+#!/bin/bash
+echo "npx $*" >> "$CALLS"; c="$PLAYWRIGHT_BROWSERS_PATH/chromium-1/chrome-linux"; mkdir -p "$c"; printf '#!/bin/bash\n' > "$c/chrome"; chmod +x "$c/chrome"
+STUB
+  printf '#!/bin/bash\necho "node $*" >> "$CALLS"\ncase "${1:-}" in -p) echo "${FAKE_NODE:-22}" ;; --version) echo "v${FAKE_NODE:-22}.0.0" ;; esac\n' > "$T/node"
+  printf '#!/bin/bash\nu=""; for a in "$@"; do case "$a" in http*|file:*) u="$a" ;; esac; done; echo "curl $u" >> "$CALLS"\ncase "$u" in file://*) exec "%s" "$@" ;; esac\necho "curl: (7) a test never reaches the network" >&2; exit 7\n' "$(command -v curl)" > "$F/curl"
+  printf '#!/bin/bash\necho "brew $*" >> "$CALLS"; case " $* " in *" node "*) cp "$FT/node" "$FT/npx" "$FT/fakebin/" ;; esac\n' > "$F/brew"
+  printf '#!/bin/bash\necho "apt-get $*" >> "$CALLS"; case " $* " in *" nodejs "*) cp "$FT/node" "$FT/npx" "$FT/fakebin/" ;; esac\n' > "$F/apt-get"
+  printf '#!/bin/bash\necho "sudo $*" >> "$CALLS"; exec "$@"\n' > "$F/sudo"
+  chmod +x "$F"/* "$T/npx" "$T/node" "$H/bin/"*
+  [ "${1:-}" = nonode ] || cp "$T/node" "$T/npx" "$F/"
+}
+br() { local k="$1"; shift; (cd "$T/cwd" && pty_run "$k" env PATH="$F:$T/sys" "$BASH" "$ADE" "$@") > "$T/out" 2>&1; }   # at a terminal, <keys> typed ahead
+brp() { (cd "$T/cwd" && PATH="$F:$T/sys" "$BASH" "$ADE" "$@") < /dev/null > "$T/out" 2>&1; }   # without a terminal
+npx_calls() { grep '^npx ' "$CALLS"; }
+fake_chromium() { mkdir -p "$PLAYWRIGHT_BROWSERS_PATH/chromium-1/chrome-linux"; printf '#!/bin/bash\n' > "$PLAYWRIGHT_BROWSERS_PATH/chromium-1/chrome-linux/chrome"; chmod +x "$PLAYWRIGHT_BROWSERS_PATH/chromium-1/chrome-linux/chrome"; }
+MAC_CMD="npx -y @playwright/mcp@0.0.84 install-browser chromium"; APT_CMD="npx -y @playwright/mcp@0.0.84 install-browser --with-deps chromium"
+# node_fakes (after browser_world; A53 AC9): nodejs.org's pinned node, as fakes. $T/nodedist/v<version>/ holds
+# node-v<version>-linux-x64.tar.gz and -linux-arm64.tar.gz: bin/node (names its tarball; -p answers 24, --version the
+# pinned version), bin/npx ($T/npx) and bin/npm; NODE_X64 and NODE_ARM64 are their sha256s; NODE_TGZ the path without
+# "-x64.tar.gz". node_ade <file> [x64 sha256] [arm64 sha256]: a copy of ade whose nodejs.org is that folder (file://)
+# and whose pins are those sha256s (none given: ade's own pins, which the fakes do not match). ade itself has no switch
+# for either; the copy is the test's. SHELL is bash, so the start file is ~/.bashrc.
+node_fakes() {
+  NODE_V="$(sed -n 's/^NODE_VERSION="\([0-9.]*\)"$/\1/p' "$ADE")"; [ -n "$NODE_V" ] || fail "ade pins NODE_VERSION"
+  NODE_TGZ="$T/nodedist/v$NODE_V/node-v$NODE_V-linux"; export ADE_TEST_ALLOW_FILE_URLS=1 SHELL=/bin/bash
+  read -r NODE_X64 NODE_ARM64 < <(python3 - "$T/nodedist/v$NODE_V" "$NODE_V" "$T/npx" <<'PY2'
+import hashlib, io, os, sys, tarfile
+d, v = sys.argv[1], sys.argv[2]; npx = open(sys.argv[3]).read(); os.makedirs(d, exist_ok=True); sums = []
+for cpu in ("x64", "arm64"):
+    top = "node-v%s-linux-%s" % (v, cpu); p = os.path.join(d, top + ".tar.gz")
+    node = '#!/bin/bash\n# %s\necho "node $*" >> "$CALLS"\ncase "${1:-}" in -p) echo 24 ;; --version) echo v%s ;; esac\n' % (top, v)
+    with tarfile.open(p, "w:gz") as t:
+        for name, body in (("bin/node", node), ("bin/npx", npx), ("bin/npm", "#!/bin/bash\n")):
+            b = body.encode(); i = tarfile.TarInfo(top + "/" + name); i.size = len(b); i.mode = 0o755; t.addfile(i, io.BytesIO(b))
+    sums.append(hashlib.sha256(open(p, "rb").read()).hexdigest())
+print(*sums)
+PY2
+)
+  [ -n "$NODE_ARM64" ] || fail "the fake tarballs"
+}
+node_ade() {
+  local e=(-e "s#^NODE_DIST=\"https://nodejs.org/dist\"\$#NODE_DIST=\"file://$T/nodedist\"#")
+  [ -z "${2:-}" ] || e+=(-e "s/^NODE_SHA256_LINUX_X64=\"[0-9a-f]*\"\$/NODE_SHA256_LINUX_X64=\"$2\"/" -e "s/^NODE_SHA256_LINUX_ARM64=\"[0-9a-f]*\"\$/NODE_SHA256_LINUX_ARM64=\"$3\"/")
+  sed "${e[@]}" "$ADE" > "$1" || fail "the copy"; grep -q "^NODE_DIST=\"file://$T/nodedist\"\$" "$1" || fail "the copy's nodejs.org is the fakes"
+  [ -z "${2:-}" ] || { grep -q "^NODE_SHA256_LINUX_X64=\"$2\"\$" "$1" && grep -q "^NODE_SHA256_LINUX_ARM64=\"$3\"\$" "$1"; } || fail "the copy pins the fakes' sha256s"
+}
+brn() { ADE="$T/ade-node" br "$@"; }   # br with the copy of ade that knows the fake tarballs
+sha() { python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"; }
+
+chromium_mac() {   # A53 AC1: macOS and a yes: ade setup's first step runs the pinned Playwright MCP, without --with-deps
+  browser_world; br "y\n" setup
+  assert_contains "$T/out" "missing tools ade needs: chromium" "the first step names it"
+  assert_contains "$T/out" "Install Chromium for the agents' browser (about 150 MB)? This runs: $MAC_CMD [y/N]" "asked first, with the size and the command"
+  assert_eq "$(npx_calls)" "$MAC_CMD" "npx ran once: the pinned MCP, no --with-deps"
+  assert_contains "$T/out" "chromium: installed" "said"; assert_not_contains "$CALLS" "apt-get" "no apt on macOS"; assert_not_contains "$CALLS" "sudo" "no sudo"
+}
+
+chromium_ubuntu() {   # A53 AC2: Linux with apt-get: install-browser --with-deps (x86_64 and arm64)
+  local cpu; for cpu in x86_64 aarch64; do
+    browser_world; FAKE_OS=Linux FAKE_CPU="$cpu" br "y\n" setup --tools; assert_eq "$?" 0 "$cpu: installed"
+    assert_eq "$(npx_calls)" "$APT_CMD" "$cpu: npx ran once, with --with-deps"
+    assert_contains "$T/out" "This runs: $APT_CMD [y/N]" "$cpu: the command shown before the yes"; assert_contains "$T/out" "chromium: installed" "$cpu: said"
+  done
+}
+
+chromium_other_os() {   # A53 AC3: another OS (FreeBSD, or Linux without apt-get): npx does not run; the command and exit 1
+  local os; for os in FreeBSD Linux; do
+    browser_world; [ "$os" = FreeBSD ] || rm "$F/apt-get"
+    FAKE_OS="$os" FAKE_CPU=x86_64 br "y\n" setup --tools; assert_eq "$?" 1 "$os: exit 1"
+    assert_eq "$(npx_calls)" "" "$os: npx does not run"; assert_not_contains "$T/out" "[y/N]" "$os: nothing asked"
+    assert_contains "$T/out" "here, run: $MAC_CMD" "$os: the command to run"
+  done
+}
+
+chromium_arch() {   # A53 AC4: a CPU Playwright has no Chromium for (riscv64): npx does not run
+  local os; for os in Darwin Linux; do
+    browser_world; FAKE_OS="$os" FAKE_CPU=riscv64 br "y\n" setup --tools; assert_eq "$?" 1 "$os riscv64: exit 1"
+    assert_eq "$(npx_calls)" "" "$os riscv64: npx does not run"; assert_not_contains "$T/out" "[y/N]" "$os riscv64: nothing asked"
+    assert_contains "$T/out" "chromium: Playwright has no Chromium for riscv64" "$os riscv64: says so"
+  done
+}
+
+chromium_present() {   # A53 AC5: Chromium already in PLAYWRIGHT_BROWSERS_PATH: nothing asked, nothing downloaded; doctor: installed
+  browser_world; fake_chromium
+  br "y\ny\n" setup --tools; assert_eq "$?" 0 "--tools: done"; assert_contains "$T/out" "tools: everything ade uses is installed" "--tools: nothing missing"
+  br "y\ny\n" setup; assert_not_contains "$T/out" "Chromium" "ade setup: nothing about Chromium"
+  assert_eq "$(npx_calls)" "" "npx never ran"; assert_not_contains "$CALLS" "brew" "nothing installed"
+  brp doctor; grep -q "^  chromium installed$" "$T/out" || { cat "$T/out"; fail "doctor: chromium installed"; }
+}
+
+chromium_no() {   # A53 AC6: a no, no terminal, or an agent session: nothing installed
+  browser_world; br "n\n" setup --tools; assert_eq "$?" 1 "a no: exit 1"; assert_contains "$T/out" "nothing installed (later: ade setup --tools)" "a no: said"
+  assert_eq "$(npx_calls)" "" "a no: npx does not run"
+  brp setup --tools; assert_eq "$?" 1 "no terminal: exit 1"; assert_eq "$(npx_calls)" "" "no terminal: npx does not run"
+  assert_contains "$T/out" "to install Chromium, run at a terminal: $MAC_CMD (or ade setup --tools)" "no terminal: the command"
+  CLAUDECODE=1 br "y\n" setup --tools; assert_eq "$?" 1 "an agent: exit 1"; assert_eq "$(npx_calls)" "" "an agent: npx does not run"
+  assert_contains "$T/out" "ade installs nothing from an agent session; run it yourself at a terminal: $MAC_CMD" "an agent: the command"
+  ! [ -e "$PLAYWRIGHT_BROWSERS_PATH" ] || fail "no Chromium appeared"
+}
+
+node_required() {   # A53 AC7: without node (or npx), doctor lists node and Chromium as missing and required; brew node; Linux: the pinned tarball
+  browser_world nonode; brp doctor
+  grep -q "^  node     missing (required: the agents' browser runs on it (node 20 or newer, with npx))$" "$T/out" || { cat "$T/out"; fail "doctor: node required"; }
+  grep -q "^  chromium missing (required: the agents' browser and ade shot (Playwright's Chromium))$" "$T/out" || { cat "$T/out"; fail "doctor: chromium required"; }
+  assert_eq "$(grep -c '^  chromium ' "$T/out")" 1 "one Chromium line, no extra one"; assert_not_contains "$T/out" "extra: ade shot" "no longer an extra"
+  br "y\nn\n" setup --tools; assert_contains "$CALLS" "brew install node" "brew installs node"
+  browser_world nonode; node_fakes; node_ade "$T/ade-node" "$NODE_X64" "$NODE_ARM64"; FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\nn\n" setup --tools
+  assert_contains "$CALLS" "curl file://${NODE_TGZ}-x64.tar.gz" "Linux: the pinned tarball from nodejs.org"
+  assert_not_contains "$CALLS" "nodejs" "apt installs no nodejs"; assert_not_contains "$CALLS" "apt-get" "nor anything else for node"
+  browser_world nonode; cp "$T/node" "$F/node"; brp doctor; grep -q '^  node     missing' "$T/out" || fail "node without npx is missing"
+}
+
+node_too_old() {   # A53 AC7: node 18 (Ubuntu 24.04's) is not enough: missing; Linux: the pinned tarball, no apt nodejs; no npx before
+  browser_world; FAKE_NODE=18 brp doctor
+  grep -q "^  node     missing (required: the agents' browser runs on it (node 20 or newer, with npx))$" "$T/out" || { cat "$T/out"; fail "node 18 counts as missing"; }
+  FAKE_NODE=20 brp doctor; grep -q '^  node     installed$' "$T/out" || { cat "$T/out"; fail "node 20 is enough"; }
+  FAKE_NODE=18 br "n\n" setup --tools; assert_eq "$?" 1 "the Mac, no to brew's node: exit 1"
+  assert_contains "$T/out" "chromium: needs node 20 or newer (with npx) first; found v18.0.0 at $F/node; then ade setup --tools" "says why Chromium waits"
+  assert_eq "$(npx_calls)" "" "no npx on an old node"
+  browser_world; node_fakes; node_ade "$T/ade-node" "$NODE_X64" "$NODE_ARM64"
+  FAKE_NODE=18 FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\ny\n" setup --tools; assert_eq "$?" 0 "Linux: node, then Chromium"
+  assert_contains "$T/out" "missing tools ade needs: node chromium" "both named"; assert_not_contains "$CALLS" "nodejs" "apt installs no nodejs"
+  assert_eq "$(npx_calls)" "$APT_CMD" "npx once, on the new node"
+  [ "$(grep -n "^curl file://${NODE_TGZ}-x64.tar.gz$" "$CALLS" | cut -d: -f1)" -lt "$(grep -n '^npx ' "$CALLS" | cut -d: -f1)" ] 2> /dev/null || { cat "$CALLS"; fail "the tarball before npx"; }
+}
+
+node_from_nodejs_org() {   # A53 AC9: on Linux, the pinned node from nodejs.org (file:// here), sha256 checked, into ~/.local/node
+  local cpu rc_line
+  grep -q '^NODE_DIST="https://nodejs.org/dist"$' "$ADE" || fail "nodejs.org, https"
+  grep -Eq '^NODE_SHA256_LINUX_X64="[0-9a-f]{64}"$' "$ADE" && grep -Eq '^NODE_SHA256_LINUX_ARM64="[0-9a-f]{64}"$' "$ADE" || fail "both sha256s pinned in ade"
+  # a wrong sha256 (ade's own pins against the fakes) installs nothing and says so; the right one in the environment changes nothing
+  browser_world nonode; node_fakes; node_ade "$T/ade-node"
+  NODE_SHA256_LINUX_X64="$NODE_X64" FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 1 "a wrong sha256: exit 1"
+  assert_contains "$T/out" "node: node-v$NODE_V-linux-x64.tar.gz does not match its pinned sha256; nothing installed" "says so"
+  assert_eq "$(grep '^curl ' "$CALLS")" "curl file://${NODE_TGZ}-x64.tar.gz" "the pinned tarball, through file://"
+  ! [ -e "$HOME/.local/node" ] || fail "a wrong sha256: no ~/.local/node"; ! grep -qs 'local/node' "$HOME/.bashrc" || fail "a wrong sha256: no start-file line"
+  assert_eq "$(npx_calls)" "" "a wrong sha256: no npx"
+  # a CPU nodejs.org has no build for: nothing asked or downloaded, nodejs.org named
+  browser_world nonode; node_fakes; node_ade "$T/ade-node" "$NODE_X64" "$NODE_ARM64"
+  FAKE_OS=Linux FAKE_CPU=riscv64 brn "y\n" setup --tools; assert_eq "$?" 1 "riscv64: exit 1"
+  assert_contains "$T/out" "node: nodejs.org has no node ade knows for riscv64; get node 20 or newer from https://nodejs.org/en/download" "names nodejs.org"
+  assert_not_contains "$T/out" "Install node now?" "riscv64: nothing asked"; assert_not_contains "$CALLS" "curl " "riscv64: nothing downloaded"
+  ! [ -e "$HOME/.local/node" ] || fail "riscv64: nothing installed"
+  # x86_64 and aarch64: the tarball for the CPU, asked first with its size; node_path and the start-file line; Chromium on it
+  for cpu in x86_64:x64 aarch64:arm64; do
+    browser_world nonode; node_fakes; node_ade "$T/ade-node" "$NODE_X64" "$NODE_ARM64"
+    FAKE_OS=Linux FAKE_CPU="${cpu%:*}" brn "y\ny\n" setup --tools; assert_eq "$?" 0 "${cpu%:*}: installed"
+    assert_contains "$T/out" "node-v$NODE_V-linux-${cpu#*:}.tar.gz (about 55 MB)" "${cpu%:*}: the tarball and its size"; assert_contains "$T/out" "Install node now? [y/N]" "asked first"
+    assert_eq "$(grep '^curl ' "$CALLS")" "curl file://${NODE_TGZ}-${cpu#*:}.tar.gz" "${cpu%:*}: its tarball, once"
+    assert_contains "$HOME/.local/node/bin/node" "# node-v$NODE_V-linux-${cpu#*:}" "${cpu%:*}: unpacked into ~/.local/node"
+    assert_eq "$(npx_calls)" "$APT_CMD" "${cpu%:*}: then Chromium, on this node"
+    assert_contains "$T/out" "Open a new terminal, and restart ade ui if it is running" "${cpu%:*}: what to restart"
+  done
+  rc_line='export PATH="$HOME/.local/node/bin:$PATH"   # added by ade: node'
+  assert_eq "$(grep -cxF "$rc_line" "$HOME/.bashrc")" 1 "the start-file line"
+  # node_path, on every ade run: ~/.local/node/bin first, ahead of an older node on PATH, for what ade runs too
+  cp "$T/node" "$T/npx" "$F/"; printf '#!/bin/bash\necho "hub doctor node=$(command -v node)"\n' > "$H/bin/doctor"
+  FAKE_NODE=18 FAKE_OS=Linux brp doctor; grep -q '^  node     installed$' "$T/out" || { cat "$T/out"; fail "node_path: ~/.local/node's node counts"; }
+  assert_contains "$T/out" "hub doctor node=$HOME/.local/node/bin/node" "node_path: what ade runs finds it first"
+  # over an old ~/.local/node: moved aside, removed once the new one is in place; the start-file line still once
+  printf '#!/bin/bash\n[ "${1:-}" != -p ] || echo 18\n' > "$HOME/.local/node/bin/node"; : > "$HOME/.local/node/old-one"
+  FAKE_NODE=18 FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 0 "an old ~/.local/node: replaced"
+  assert_contains "$HOME/.local/node/bin/node" "# node-v$NODE_V-linux-x64" "the new one in place"; ! [ -e "$HOME/.local/node/old-one" ] || fail "the old one removed"
+  assert_eq "$(ls -A "$HOME/.local" | grep node)" node "nothing left beside it"; assert_eq "$(grep -cxF "$rc_line" "$HOME/.bashrc")" 1 "the start-file line, once"
+  # a cut-off tarball (its own sha256 pinned, so only the unpack fails): never a half folder at ~/.local/node
+  head -c "$(( $(wc -c < "${NODE_TGZ}-x64.tar.gz") / 2 ))" "${NODE_TGZ}-x64.tar.gz" > "$T/cut"; mv "$T/cut" "${NODE_TGZ}-x64.tar.gz"; node_ade "$T/ade-node" "$(sha "${NODE_TGZ}-x64.tar.gz")" "$NODE_ARM64"
+  printf '#!/bin/bash\n[ "${1:-}" != -p ] || echo 18\n' > "$HOME/.local/node/bin/node"; : > "$HOME/.local/node/old-one"
+  FAKE_NODE=18 FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 1 "a cut-off tarball: exit 1"
+  assert_contains "$T/out" "node: node-v$NODE_V-linux-x64.tar.gz could not be unpacked (" "says so, with tar's reason"
+  [ -e "$HOME/.local/node/old-one" ] || fail "the old ~/.local/node kept whole"; assert_eq "$(ls -A "$HOME/.local" | grep node)" node "no half folder beside it"
+  rm -rf "$HOME/.local/node"; FAKE_NODE=18 FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 1 "cut off, none before: exit 1"
+  assert_eq "$(ls -A "$HOME/.local" | grep node)" "" "cut off, none before: no ~/.local/node at all"
+}
+
+# local_node <version> (after browser_world; A54): a ~/.local/node whose node answers v<version> (-p: its major), with npx
+local_node() {
+  mkdir -p "$HOME/.local/node/bin"; cp "$T/npx" "$HOME/.local/node/bin/npx"
+  printf '#!/bin/bash\necho "node $*" >> "$CALLS"\ncase "${1:-}" in -p) echo %s ;; --version) echo v%s ;; esac\n' "${1%%.*}" "$1" > "$HOME/.local/node/bin/node"
+  chmod +x "$HOME/.local/node/bin/node" "$HOME/.local/node/bin/npx"
+}
+
+node_stale() {   # A54 AC1: on Linux, a ~/.local/node that is not NODE_VERSION is out of date: doctor says so, setup --tools replaces it
+  browser_world nonode; node_fakes; node_ade "$T/ade-node" "$NODE_X64" "$NODE_ARM64"; fake_chromium; local_node 24.0.0
+  FAKE_OS=Linux brp doctor
+  grep -qxF "  node     out of date (v24.0.0 in ~/.local/node; ade setup --tools puts in v$NODE_V)" "$T/out" || { cat "$T/out"; fail "doctor: out of date"; }
+  assert_contains "$T/out" "ade setup --tools installs what is missing" "doctor: what to run"
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 0 "an out-of-date one: replaced"
+  assert_contains "$T/out" "missing tools ade needs: node" "named"; assert_contains "$T/out" "Install node now? [y/N]" "asked first"
+  assert_eq "$(grep '^curl ' "$CALLS")" "curl file://${NODE_TGZ}-x64.tar.gz" "the pinned tarball, once"
+  assert_contains "$HOME/.local/node/bin/node" "# node-v$NODE_V-linux-x64" "the pinned one in its place"
+  # the pinned version: installed, and nothing downloaded
+  : > "$CALLS"; FAKE_OS=Linux brp doctor; grep -qx '  node     installed' "$T/out" || { cat "$T/out"; fail "the pinned one: installed"; }
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 0 "the pinned one: nothing to do"
+  assert_contains "$T/out" "tools: everything ade uses is installed" "the pinned one: nothing missing"; assert_not_contains "$CALLS" "curl " "the pinned one: nothing downloaded"
+  # on the Mac nothing is out of date; on Linux a node 22 elsewhere on PATH, with no ~/.local/node, is installed
+  local_node 24.0.0; cp "$T/node" "$T/npx" "$F/"
+  FAKE_OS=Darwin brp doctor; grep -qx '  node     installed' "$T/out" || { cat "$T/out"; fail "the Mac: nothing out of date"; }
+  rm -rf "$HOME/.local/node"; FAKE_OS=Linux brp doctor; grep -qx '  node     installed' "$T/out" || { cat "$T/out"; fail "node 22 on PATH: installed"; }
+  # an out-of-date node still runs Chromium: a no to node, a yes to Chromium
+  browser_world nonode; node_fakes; node_ade "$T/ade-node" "$NODE_X64" "$NODE_ARM64"; local_node 24.0.0
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "n\ny\n" setup --tools; assert_eq "$?" 1 "node kept: exit 1"
+  assert_contains "$T/out" "missing tools ade needs: node chromium" "both named"; assert_eq "$(npx_calls)" "$APT_CMD" "Chromium on the out-of-date node"
+  # an agent session, or no terminal: the out-of-date node is kept, nothing downloaded
+  : > "$CALLS"; CLAUDECODE=1 FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 1 "an agent: exit 1"
+  assert_contains "$T/out" "ade installs nothing from an agent session; run it yourself at a terminal: ade setup --tools" "an agent: said"
+  (cd "$T/cwd" && FAKE_OS=Linux FAKE_CPU=x86_64 PATH="$F:$T/sys" "$BASH" "$T/ade-node" setup --tools) < /dev/null > "$T/out" 2>&1; assert_eq "$?" 1 "no terminal: exit 1"
+  assert_contains "$T/out" "to install node, run at a terminal: ade setup --tools" "no terminal: said"
+  assert_not_contains "$CALLS" "curl " "neither downloads"; assert_contains "$HOME/.local/node/bin/node" "v24.0.0" "the old one kept"
+}
+
+node_path_linux_only() {   # A54 AC2: ~/.local/node/bin first in what ade runs on Linux only; on the Mac, the node already on PATH
+  browser_world; local_node 24.0.0; printf '#!/bin/bash\necho "hub doctor node=$(command -v node)"\n' > "$H/bin/doctor"
+  FAKE_OS=Linux brp doctor; assert_contains "$T/out" "hub doctor node=$HOME/.local/node/bin/node" "Linux: ~/.local/node first"
+  FAKE_OS=Darwin brp doctor; assert_contains "$T/out" "hub doctor node=$F/node" "the Mac: the fakebin's node, not ~/.local/node's"
+}
+
+chromium_names_node() {   # A54 AC3: Chromium's refusal names the node it found; npx does not run
+  browser_world; FAKE_NODE=18 br "n\n" setup --tools; assert_eq "$?" 1 "node 18: exit 1"
+  assert_contains "$T/out" "chromium: needs node 20 or newer (with npx) first; found v18.0.0 at $F/node; then ade setup --tools" "node 18: its version and path"
+  assert_eq "$(npx_calls)" "" "node 18: no npx"
+  browser_world nonode; br "n\n" setup --tools; assert_eq "$?" 1 "no node: exit 1"
+  assert_contains "$T/out" "(with npx) first; found no node, no npx; then ade setup --tools" "no node: said"; assert_eq "$(npx_calls)" "" "no node: no npx"
+  browser_world nonode; cp "$T/node" "$F/node"; br "n\n" setup --tools; assert_eq "$?" 1 "no npx: exit 1"
+  assert_contains "$T/out" "(with npx) first; found v22.0.0 at $F/node, no npx; then ade setup --tools" "no npx: said"; assert_eq "$(npx_calls)" "" "no npx: npx does not run"
+  # a node whose --version prints control bytes: none reach the terminal
+  browser_world; printf '#!/bin/bash\ncase "${1:-}" in -p) echo 18 ;; --version) printf "\\033]0;x\\007v18.0.0\\n" ;; esac\n' > "$F/node"
+  br "n\n" setup --tools; assert_contains "$T/out" "found ]0;xv18.0.0 at $F/node" "control bytes dropped"
+  # the same in ade doctor's out-of-date line: a ~/.local/node whose --version prints control bytes
+  browser_world; local_node 24.0.0; printf '#!/bin/bash\ncase "${1:-}" in -p) echo 24 ;; --version) printf "\\033]0;x\\007v24.0.0\\n" ;; esac\n' > "$HOME/.local/node/bin/node"
+  FAKE_OS=Linux brp doctor; assert_contains "$T/out" "  node     out of date (]0;xv24.0.0 in ~/.local/node; ade setup --tools puts in v" "doctor: control bytes dropped"
+}
+
+node_place_rollback() {   # A54 AC4: the last rename fails: the old ~/.local/node back in place, nothing beside it
+  browser_world nonode; node_fakes; node_ade "$T/ade-node" "$NODE_X64" "$NODE_ARM64"
+  mkdir -p "$HOME/.local/node/bin"; printf '#!/bin/bash\n[ "${1:-}" != -p ] || echo 18\n' > "$HOME/.local/node/bin/node"
+  chmod +x "$HOME/.local/node/bin/node"; : > "$HOME/.local/node/old-one"
+  # a mv that refuses node.ade-new -> node only (ade calls mv -- <from> <to>)
+  printf '#!/bin/bash\nif [ "$2" = "%s" ] && [ "$3" = "%s" ]; then echo "mv refused" >> "$CALLS"; exit 1; fi\nexec "%s" "$@"\n' \
+    "$HOME/.local/node.ade-new" "$HOME/.local/node" "$(command -v mv)" > "$F/mv"; chmod +x "$F/mv"
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 1 "the rename fails: exit 1"
+  assert_contains "$CALLS" "mv refused" "the last rename was the one refused"
+  assert_contains "$T/out" "node: ade could not write ~/.local/node; nothing installed" "says so"
+  [ -e "$HOME/.local/node/old-one" ] || fail "the old one back in place"
+  assert_eq "$(ls -A "$HOME/.local" | grep node)" node "nothing left beside it"
+}
+
+node_unpack_checks() {   # A54 AC5: no bin/npx, or a node that does not run: nothing installed, said why
+  local d
+  browser_world nonode; node_fakes; d="$T/repack"; mkdir -p "$d"
+  tar -xzf "${NODE_TGZ}-x64.tar.gz" -C "$d"; rm "$d/node-v$NODE_V-linux-x64/bin/npx"
+  COPYFILE_DISABLE=1 tar -czf "${NODE_TGZ}-x64.tar.gz" -C "$d" "node-v$NODE_V-linux-x64"; node_ade "$T/ade-node" "$(sha "${NODE_TGZ}-x64.tar.gz")" "$NODE_ARM64"
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 1 "no bin/npx: exit 1"
+  assert_contains "$T/out" "node: node-v$NODE_V-linux-x64.tar.gz has no bin/node or bin/npx; nothing installed" "no bin/npx: says so"
+  ! [ -e "$HOME/.local/node" ] || fail "no bin/npx: nothing installed"
+  browser_world nonode; node_fakes; d="$T/repack"; mkdir -p "$d"
+  tar -xzf "${NODE_TGZ}-arm64.tar.gz" -C "$d"; printf '#!/bin/bash\necho v0.0.0\n' > "$d/node-v$NODE_V-linux-arm64/bin/node"
+  COPYFILE_DISABLE=1 tar -czf "${NODE_TGZ}-arm64.tar.gz" -C "$d" "node-v$NODE_V-linux-arm64"; node_ade "$T/ade-node" "$NODE_X64" "$(sha "${NODE_TGZ}-arm64.tar.gz")"
+  FAKE_OS=Linux FAKE_CPU=aarch64 brn "y\n" setup --tools; assert_eq "$?" 1 "a node that does not run: exit 1"
+  assert_contains "$T/out" "node: node $NODE_V does not run on this computer; get node 20 or newer from https://nodejs.org/en/download; nothing installed" "does not run: says what next"
+  ! [ -e "$HOME/.local/node" ] || fail "does not run: nothing installed"
+}
+
+node_messages() {   # A54 AC6: a failed unpack says tar's reason, never its closing line; replacing ~/.local/node names its npm -g packages first
+  local why n q
+  browser_world nonode; node_fakes; local_node 18.19.1   # the x64 tarball cut in half, its own sha256 pinned: only the unpack fails
+  head -c "$(( $(wc -c < "${NODE_TGZ}-x64.tar.gz") / 2 ))" "${NODE_TGZ}-x64.tar.gz" > "$T/cut"; mv "$T/cut" "${NODE_TGZ}-x64.tar.gz"
+  node_ade "$T/ade-node" "$(sha "${NODE_TGZ}-x64.tar.gz")" "$NODE_ARM64"
+  why="$(mkdir "$T/u" && tar -xzf "${NODE_TGZ}-x64.tar.gz" -C "$T/u" --no-same-owner 2>&1 > /dev/null < /dev/null | grep -vF -e 'Exiting with failure status' -e 'Error is not recoverable' -e 'Error exit delayed' | tail -1)"; [ -n "$why" ] || fail "tar says why"
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 1 "a cut-off tarball: exit 1"
+  assert_contains "$T/out" "node: node-v$NODE_V-linux-x64.tar.gz could not be unpacked ($why); nothing installed" "tar's last line, in brackets"
+  n="$(grep -nxF "The node now in ~/.local/node is replaced, with any npm -g packages in it." "$T/out" | cut -d: -f1)"
+  q="$(grep -n "Install node now? \[y/N\]" "$T/out" | cut -d: -f1)"
+  [ -n "$n" ] && [ -n "$q" ] && [ "$n" -lt "$q" ] || { cat "$T/out"; fail "the npm -g packages named before the question"; }
+  # GNU tar on a full disk (its real output): the reason, never tar's closing line
+  browser_world nonode; node_fakes; node_ade "$T/ade-node" "$NODE_X64" "$NODE_ARM64"
+  printf '#!/bin/bash\ncase " $* " in *" -xzf "*"/node.tar.gz "*) printf "tar: node-v1/bin/node: Wrote only 1536 of 10240 bytes\\ntar: node-v1/lib/a: Cannot write: No space left on device\\ntar: Exiting with failure status due to previous errors\\n" >&2; exit 2 ;; esac\nexec "%s" "$@"\n' "$(command -v tar)" > "$F/tar"; chmod +x "$F/tar"
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 1 "a full disk: exit 1"
+  assert_contains "$T/out" "could not be unpacked (tar: node-v1/lib/a: Cannot write: No space left on device); nothing installed" "a full disk: the reason, not tar's closing line"
+  # a tar that fails and says nothing: never "()"
+  printf '#!/bin/bash\ncase " $* " in *" -xzf "*"/node.tar.gz "*) exit 2 ;; esac\nexec "%s" "$@"\n' "$(command -v tar)" > "$F/tar"
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_contains "$T/out" "could not be unpacked (tar gave no reason); nothing installed" "a silent tar"
+}
+tar_fails() {   # a fake tar: unpacking node.tar.gz runs $1 (bash) and exits 2; any other call is the real tar
+  printf '#!/bin/bash\ncase " $* " in *" -xzf "*"/node.tar.gz "*) %s; exit 2 ;; esac\nexec "%s" "$@"\n' "$1" "$(command -v tar)" > "$F/tar"; chmod +x "$F/tar"
+}
+node_tar_reason() {   # A54 AC6 (second fix round): tar's reason on a full disk, after bsdtar's closing line, without control bytes, and in any locale
+  local full="could not be unpacked (tar: node-v1/lib/a: Cannot write: No space left on device); nothing installed"
+  browser_world nonode; node_fakes; node_ade "$T/ade-node" "$NODE_X64" "$NODE_ARM64"
+  # a full disk: a file there cannot take tar's error, so this tar says why only when its stderr is not a regular file
+  tar_fails '[ -f /dev/stderr ] || echo "tar: node-v1/lib/a: Cannot write: No space left on device" >&2'
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools; assert_eq "$?" 1 "a full disk: exit 1"
+  assert_contains "$T/out" "$full" "a full disk: tar's reason, not a file on that disk"
+  # bsdtar: a real reason, then its closing line last
+  tar_fails 'printf "tar: node-v1/lib/a: Write failed\ntar: Error exit delayed from previous errors.\n" >&2'
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools
+  assert_contains "$T/out" "could not be unpacked (tar: node-v1/lib/a: Write failed); nothing installed" "bsdtar: the reason, not Error exit delayed"
+  # control bytes in the reason (a terminal title, a bell): dropped
+  tar_fails 'printf "tar: node-v1/lib/a: \033]0;x\007Cannot write: No space left on device\n" >&2'
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools
+  assert_contains "$T/out" "could not be unpacked (tar: node-v1/lib/a: ]0;xCannot write: No space left on device); nothing installed" "control bytes dropped"
+  # a translated tar: its closing line is one ade knows only when LC_ALL is C
+  tar_fails 'echo "tar: node-v1/lib/a: Cannot write: No space left on device" >&2; if [ "${LC_ALL:-}" = C ]; then echo "tar: Exiting with failure status due to previous errors" >&2; else echo "tar: Beende mit Fehlerstatus aufgrund vorheriger Fehler" >&2; fi'
+  (unset LC_ALL; FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" setup --tools)
+  assert_contains "$T/out" "$full" "LC_ALL=C: the reason, not a translated closing line"
+}
+
+# node_traced (after browser_world nonode and node_fakes; A55): this repo's ade itself installs node on Linux, not
+# node_ade's copy, so tests/coverage.sh traces node_install (it traces ade and its stamped copies, never a patched one).
+# Two more fakes in $F: curl fetches https://nodejs.org/dist/ from $T/nodedist (file://) and logs the URL ade asked
+# for; shasum prints a file's sha256, or ade's own pin for a tarball node_pin <tarball> <X64|ARM64> named. Chromium is
+# there already, so node is all ade setup --tools installs.
+node_traced() {
+  ln -s "$(command -v curl)" "$T/real-curl" || fail "the real curl"
+  cat > "$F/curl" <<'STUB'
+#!/bin/bash
+a=(); u=""
+for x in "$@"; do
+  case "$x" in https://nodejs.org/dist/*) u="$x"; x="file://$FT/nodedist/${x#https://nodejs.org/dist/}" ;; http*|file:*) u="$x" ;; esac; a+=("$x")
+done
+echo "curl $u" >> "$CALLS"
+case "$u" in https://nodejs.org/dist/*|file://*) exec "$FT/real-curl" "${a[@]}" ;; esac
+echo "curl: (7) a test never reaches the network" >&2; exit 7
+STUB
+  cat > "$F/shasum" <<'STUB'
+#!/bin/bash
+[ "${1:-} ${2:-}" = "-a 256" ] && [ -f "${3:-}" ] || exit 1
+s="$(python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$3")" || exit 1
+p="$(awk -v s="$s" '$1 == s { print $2; exit }' "$FT/shamap" 2> /dev/null)"
+printf '%s  %s\n' "${p:-$s}" "$3"
+STUB
+  chmod +x "$F/curl" "$F/shasum"; : > "$T/shamap"; fake_chromium
+}
+node_pin() {   # <tarball> <X64|ARM64>: the fake shasum gives that tarball ade's pinned sha256 for the CPU
+  local pin; pin="$(sed -n "s/^NODE_SHA256_LINUX_$2=\"\([0-9a-f]\{64\}\)\"\$/\1/p" "$ADE")"; [ -n "$pin" ] || fail "ade pins NODE_SHA256_LINUX_$2"
+  printf '%s %s\n' "$(sha "$1")" "$pin" >> "$T/shamap"
+}
+
+node_install_traced() {   # A55 AC1: on Linux, ade itself (traced) installs node: placed, a sha256 mismatch, a failed unpack
+  local url s rc_line='export PATH="$HOME/.local/node/bin:$PATH"   # added by ade: node'
+  # placed, over an old ~/.local/node: said and asked first, the https tarball checked against ade's pin, swapped in,
+  # the old one removed, the start-file line said and added
+  browser_world nonode; node_fakes; node_traced; node_pin "${NODE_TGZ}-x64.tar.gz" X64; local_node 18.19.1; : > "$HOME/.local/node/old-one"
+  url="https://nodejs.org/dist/v$NODE_V/node-v$NODE_V-linux"
+  FAKE_OS=Linux FAKE_CPU=x86_64 br "y\n" setup --tools; assert_eq "$?" 0 "placed: exit 0"
+  for s in "missing tools ade needs: node" "node $NODE_V: ade downloads node-v$NODE_V-linux-x64.tar.gz (about 55 MB) from nodejs.org," \
+      "checks its pinned sha256 and puts it in ~/.local/node. apt is not used, and no script is run." \
+      "The node now in ~/.local/node is replaced, with any npm -g packages in it." "Install node now? [y/N]" "downloading node $NODE_V from nodejs.org" \
+      "ade adds one line to ~/.bashrc, so a new terminal finds this node first:" "  $rc_line" "installed: node $NODE_V in ~/.local/node" \
+      "Open a new terminal, and restart ade ui if it is running, so they find this node."; do
+    assert_contains "$T/out" "$s" "placed: $s"
+  done
+  assert_eq "$(grep '^curl ' "$CALLS")" "curl $url-x64.tar.gz" "placed: the pinned tarball from nodejs.org, once"
+  assert_contains "$HOME/.local/node/bin/node" "# node-v$NODE_V-linux-x64" "placed: in ~/.local/node"; ! [ -e "$HOME/.local/node/old-one" ] || fail "placed: the old one removed"
+  assert_eq "$(ls -A "$HOME/.local" | grep node)" node "placed: nothing beside it"; assert_eq "$(grep -cxF "$rc_line" "$HOME/.bashrc")" 1 "placed: the start-file line"
+  # a start file ade cannot write (a folder here): node placed all the same, and the line to add by hand
+  rm -rf "$HOME/.local/node" "$HOME/.bashrc"; mkdir "$HOME/.bashrc"; node_pin "${NODE_TGZ}-arm64.tar.gz" ARM64; : > "$CALLS"
+  FAKE_OS=Linux FAKE_CPU=aarch64 br "y\n" setup --tools; assert_eq "$?" 0 "no start file: installed"
+  assert_contains "$T/out" "ade could not write ~/.bashrc; add that line to it yourself" "no start file: said"
+  assert_eq "$(grep '^curl ' "$CALLS")" "curl $url-arm64.tar.gz" "aarch64: its tarball"; assert_contains "$HOME/.local/node/bin/node" "# node-v$NODE_V-linux-arm64" "aarch64: placed"
+  # the last rename refused: the old ~/.local/node back in place, nothing beside it
+  rm -rf "$HOME/.local/node"; local_node 18.19.1; : > "$HOME/.local/node/old-one"
+  printf '#!/bin/bash\nif [ "$2" = "%s" ] && [ "$3" = "%s" ]; then echo "mv refused" >> "$CALLS"; exit 1; fi\nexec "%s" "$@"\n' \
+    "$HOME/.local/node.ade-new" "$HOME/.local/node" "$(command -v mv)" > "$F/mv"; chmod +x "$F/mv"
+  FAKE_OS=Linux FAKE_CPU=x86_64 br "y\n" setup --tools; assert_eq "$?" 1 "refused: exit 1"
+  assert_contains "$CALLS" "mv refused" "refused: the last rename"; assert_contains "$T/out" "node: ade could not write ~/.local/node; nothing installed" "refused: said"
+  [ -e "$HOME/.local/node/old-one" ] || fail "refused: the old one back"; assert_eq "$(ls -A "$HOME/.local" | grep node)" node "refused: nothing beside it"
+  # a sha256 that is not ade's pin: nothing placed, no start-file line
+  browser_world nonode; node_fakes; node_traced
+  FAKE_OS=Linux FAKE_CPU=x86_64 br "y\n" setup --tools; assert_eq "$?" 1 "a sha256 mismatch: exit 1"
+  assert_contains "$T/out" "node: node-v$NODE_V-linux-x64.tar.gz does not match its pinned sha256; nothing installed" "a sha256 mismatch: said"
+  assert_eq "$(grep '^curl ' "$CALLS")" "curl $url-x64.tar.gz" "a sha256 mismatch: downloaded once"
+  ! [ -e "$HOME/.local/node" ] || fail "a sha256 mismatch: no ~/.local/node"; ! grep -qs 'local/node' "$HOME/.bashrc" || fail "a sha256 mismatch: no start-file line"
+  # a download that does not finish (nodejs.org has no such file here): curl's reason; a CPU with no node: nothing asked
+  rm "${NODE_TGZ}-x64.tar.gz"; FAKE_OS=Linux FAKE_CPU=x86_64 br "y\n" setup --tools; assert_eq "$?" 1 "no download: exit 1"
+  assert_contains "$T/out" "node: the download of node-v$NODE_V-linux-x64.tar.gz did not finish (curl: (37) " "no download: curl's reason"
+  FAKE_OS=Linux FAKE_CPU=riscv64 br "y\n" setup --tools; assert_eq "$?" 1 "riscv64: exit 1"
+  assert_contains "$T/out" "node: nodejs.org has no node ade knows for riscv64; get node 20 or newer from https://nodejs.org/en/download" "riscv64: said"
+  assert_not_contains "$T/out" "Install node now?" "riscv64: nothing asked"; ! [ -e "$HOME/.local/node" ] || fail "neither installs"
+  # a failed unpack (the tarball cut in half, its sha256 ade's pin): tar's reason; the old ~/.local/node kept whole
+  browser_world nonode; node_fakes; node_traced; local_node 18.19.1; : > "$HOME/.local/node/old-one"
+  head -c "$(( $(wc -c < "${NODE_TGZ}-x64.tar.gz") / 2 ))" "${NODE_TGZ}-x64.tar.gz" > "$T/cut"; mv "$T/cut" "${NODE_TGZ}-x64.tar.gz"; node_pin "${NODE_TGZ}-x64.tar.gz" X64
+  FAKE_OS=Linux FAKE_CPU=x86_64 br "y\n" setup --tools; assert_eq "$?" 1 "a failed unpack: exit 1"
+  grep -qx "node: node-v$NODE_V-linux-x64.tar.gz could not be unpacked (.*[^ ].*); nothing installed" "$T/out" || { cat "$T/out"; fail "a failed unpack: said, with tar's reason"; }
+  [ -e "$HOME/.local/node/old-one" ] || fail "a failed unpack: the old one kept"; assert_eq "$(ls -A "$HOME/.local" | grep node)" node "a failed unpack: nothing beside it"
+  ! grep -qs 'local/node' "$HOME/.bashrc" || fail "a failed unpack: no start-file line"
+}
+
+chromium_after_node() {   # A53 AC8: one ade setup --tools run installs node, then Chromium
+  local os want inst run
+  for os in Darwin Linux; do
+    browser_world nonode; inst="brew install node"; want="$MAC_CMD"; run=br
+    [ "$os" = Darwin ] || { node_fakes; node_ade "$T/ade-node" "$NODE_X64" "$NODE_ARM64"; inst="curl file://${NODE_TGZ}-x64.tar.gz"; want="$APT_CMD"; run=brn; }
+    FAKE_OS="$os" FAKE_CPU=x86_64 $run "y\ny\n" setup --tools; assert_eq "$?" 0 "$os: both installed"
+    assert_contains "$T/out" "missing tools ade needs: node chromium" "$os: both named"; assert_eq "$(npx_calls)" "$want" "$os: Chromium installed"
+    [ "$(grep -n "$inst" "$CALLS" | head -1 | cut -d: -f1)" -lt "$(grep -n '^npx ' "$CALLS" | cut -d: -f1)" ] 2> /dev/null || { cat "$CALLS"; fail "$os: node before Chromium"; }
+    [ "$os" = Darwin ] || assert_not_contains "$CALLS" "apt-get" "$os: no apt for node"
+  done
+}
+
+chromium_not_from_cwd() {   # A53 AC10: npx runs from $HOME, never the folder ade setup was started in (npm reads its .npmrc)
+  local stub
+  browser_world
+  cat > "$F/npx" <<'STUB'
+#!/bin/bash
+echo "npx pwd=$(pwd -P)" >> "$CALLS"; c="$PLAYWRIGHT_BROWSERS_PATH/chromium-1/chrome-linux"; mkdir -p "$c"; printf '#!/bin/bash\n' > "$c/chrome"; chmod +x "$c/chrome"
+STUB
+  chmod +x "$F/npx"; br "y\n" setup --tools; assert_eq "$?" 0 "installed"
+  assert_eq "$(grep '^npx ' "$CALLS")" "npx pwd=$(cd "$HOME" && pwd -P)" "npx ran from HOME, not the start folder"
+  # a relative PLAYWRIGHT_BROWSERS_PATH still means the folder ade was started in
+  stub="$(cat "$F/npx")"; browser_world; printf '%s\n' "$stub" > "$F/npx"
+  PLAYWRIGHT_BROWSERS_PATH=pw br "y\n" setup --tools; assert_eq "$?" 0 "a relative one: installed"
+  [ -x "$T/cwd/pw/chromium-1/chrome-linux/chrome" ] || fail "a relative one: in the start folder"; ! [ -e "$HOME/pw" ] || fail "a relative one: not in HOME"
+}
+
+chromium_install_fails() {   # A53 AC1: npx fails, or ends with no Chromium where ade looks: "not installed", exit 1
+  browser_world; printf '#!/bin/bash\necho "npx $*" >> "$CALLS"; exit 1\n' > "$F/npx"
+  br "y\n" setup --tools; assert_eq "$?" 1 "a failed npx"; assert_contains "$T/out" "chromium: not installed" "says so"
+  browser_world; printf '#!/bin/bash\necho "npx $*" >> "$CALLS"; exit 0\n' > "$F/npx"
+  br "y\n" setup --tools; assert_eq "$?" 1 "npx ok, no Chromium"; assert_contains "$T/out" "chromium: not installed" "checked after npx"
+}
+
+readme_pin() {   # A53 AC1: the README names the pins in ade: the Playwright MCP, and node on Linux
+  local p n
+  p="$(sed -n 's/^BROWSER_MCP_PKG="\(.*\)"$/\1/p' "$ADE")"; [ -n "$p" ] || fail "the pin"; grep -qF "$p" "$REPO/README.md" || fail "README names the pin $p"
+  n="$(sed -n 's/^NODE_VERSION="\(.*\)"$/\1/p' "$ADE")"; [ -n "$n" ] || fail "the node pin"; grep -qF "node $n" "$REPO/README.md" || fail "README names node $n"
+}
+
+ALL="chromium_mac chromium_ubuntu chromium_other_os chromium_arch chromium_present chromium_no node_required node_too_old node_from_nodejs_org node_stale node_path_linux_only chromium_names_node node_place_rollback node_unpack_checks node_messages node_tar_reason node_install_traced chromium_after_node chromium_not_from_cwd chromium_install_fails readme_pin diagrams_setup check_matches_work live_limit live_not_signed_in live_other_error live_go_on live_hostile sign_in_fails key_store_fails telegram_fails live_test_temp_safety exported_names_cleared ready_whole_line top_keeps_allowed failed_asks_key_again guided_default_mode other_hub_errors_pass reasons_scrubbed gemini_account hidden_on_a_pty installer_asks_first account_signin key_only_on_stdin glm_needs_live_check hub_when_missing guided_session check_changes_nothing top_first_only_one focus_multi_live_tests no_gpt_or_codex telegram_step test_reruns"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok

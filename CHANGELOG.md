@@ -13,6 +13,35 @@
   and the rest go on; the summary says installed, already current, failed or skipped for each. It never installs a
   skill or plugin, and ends by naming `ade setup`. Refused in an agent session or without a terminal.
 
+## 0.2.22
+- `ade claude` goes on where it stopped (A52): at the hub root it resumes the main session's last conversation
+  (`.local/root-session`) instead of starting a blank one. `ade claude --new` starts a new one.
+- `ade setup` installs the agents' browser (A53): Playwright's Chromium, from the pinned Playwright MCP, after an OS
+  check and a yes at a terminal. node and chromium are required tools; `ade doctor` lists them. On Linux node 24
+  comes from nodejs.org, its sha256 pinned in `ade`, into `~/.local/node`, never apt's.
+- ade's node updates with its pin, and every node failure says why (A54): a later pin reaches `~/.local/node`, a
+  Mac's old `~/.local/node` no longer goes ahead of Homebrew's, and "could not be unpacked" gives tar's reason.
+
+## 0.2.21
+- `ade setup --telegram` says when the bot dropped from a running session (A51): paired, with the session running but
+  its bot not connected, setup asked you again to open a second window and start the session. It now shows a restart
+  step (`/exit` in that window, then `bin/chat start`), with the hub's reason, and keeps your pairing. Once the bot is
+  back it checks it and goes on to the allowlist.
+
+## 0.2.20
+- `ade setup` in an empty folder offers to make it the hub (A50): in a folder that is not in a hub and holds nothing
+  (or only `.DS_Store`/`.localized`), at a terminal, setup asks `here` (the default: the folder itself becomes the hub
+  and your default hub, and the rest of setup runs on it) or `use` (the hub from `ADE_HUB` or your default hub, named
+  with where it came from). `ade hub new <name> --dir <parent>` now accepts an existing empty `<parent>/<name>`. Piped,
+  CI and agent sessions keep the old behaviour, plus a one-line hint. The summary names the hub it set up.
+
+## 0.2.19
+- A project folder in no hub asks how to load it (A49): at a terminal, bare `ade`, `ade claude [<path>|.]`, `ade work`
+  and `ade project add` offer plain (Claude Code in the folder, no hub; the default, remembered per folder in
+  `~/.config/ade/plain`), add (to your default hub, when you have one) or hub (a new hub in `~/hubs/<project>-hub`
+  with its own config, the folder linked as its project). A folder a known hub already lists opens there. Piped, CI
+  and agent sessions keep the old behaviour, plus a one-line hint.
+
 ## 0.2.18
 - `ade claude <hub>` opens the hub you name (A35): `ade claude .` from a shell inside `ade ui` opened the first hub,
   because the tab's inherited `ADE_HUB` won. A hub path (`.` included) now picks that hub; an inherited `ADE_HUB` that

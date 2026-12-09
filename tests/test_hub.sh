@@ -77,8 +77,9 @@ refusals_create_nothing() {   # AC4
   for bad in Acme "a b" "a_b" ""; do
     bash "$ADE" hub new "$bad" < /dev/null > "$T/out" 2>&1; assert_eq "$?" 2 "bad name [$bad]"; done
   [ ! -e "$HOME/hubs" ] || fail "bad names create nothing"
-  mkdir -p "$HOME/hubs/taken"; bash "$ADE" hub new taken < /dev/null > "$T/out" 2>&1; assert_eq "$?" 2 "existing folder"
-  assert_eq "$(ls -A "$HOME/hubs/taken")" "" "existing folder untouched"
+  mkdir -p "$HOME/hubs/taken"; echo keep > "$HOME/hubs/taken/f"   # A50: an empty folder takes the hub; one with a file is refused
+  bash "$ADE" hub new taken < /dev/null > "$T/out" 2>&1; assert_eq "$?" 2 "existing folder"
+  assert_eq "$(ls -A "$HOME/hubs/taken")" "f" "existing folder untouched"
   nogh="$(no_gh_path)"
   PATH="$nogh" bash "$ADE" hub new fresh1 < /dev/null > "$T/out" 2>&1; assert_eq "$?" 2 "gh missing"
   assert_contains "$T/out" "your hub needs the GitHub CLI (gh)" "names what is missing (A18: no way around GitHub is offered)"

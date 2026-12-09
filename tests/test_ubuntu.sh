@@ -10,7 +10,7 @@ farm() {   # $T/sys: the system's commands without the ones this test fakes or t
   "$PY" - "$T/sys" <<'PY'
 import os, sys
 d = sys.argv[1]; os.makedirs(d, exist_ok=True)
-skip = set("curl wget python3 apt-get apt sudo uname bun tmux gh gitleaks claude brew git security pass gpg pbcopy xclip xsel wl-copy".split())
+skip = set("curl wget python3 apt-get apt sudo uname bun node npx tmux gh gitleaks claude brew git security pass gpg pbcopy xclip xsel wl-copy".split())
 for src in ("/usr/bin", "/bin", "/usr/sbin", "/sbin"):
     try: names = os.listdir(src)
     except OSError: continue
@@ -46,7 +46,7 @@ echo "curl $url" >> "$CALLS"; f="${url#file://}"; [ -f "$f" ] || { echo "curl: (
 if [ "$out" = - ]; then cat "$f"; else cp "$f" "$out"; fi
 STUB
   sed 's/^echo "curl /echo "wget /; s/-o) out/-O) out/' "$T/curl.later" > "$T/wget.later"; chmod +x "$T/curl.later" "$T/wget.later"
-  chmod +x "$F"/*
+  chmod +x "$F"/*; browser_fakes   # A53: node and Chromium there; what is asserted here is the rest
   export ADE_TEST_ALLOW_FILE_URLS=1 ADE_CLI_BASE="file://$T/raw" ADE_RELEASES_BASE="file://$T/gh"
   local d="$T/gh/better-ade/ade-cli/releases/download/v1.2.3" sha
   mkdir -p "$T/raw/main" "$T/raw/v1.2.3" "$d"; echo 1.2.3 > "$T/raw/main/VERSION"; cp "$REPO/ade" "$T/raw/v1.2.3/ade"

@@ -169,9 +169,9 @@ url_shot() {
   assert_contains "$(ev)/$HMS-example.test.txt" "still loading" "the sidecar says so"
   # no Chromium: one plain line on how to get it; ade downloads nothing
   shot_fixture; PLAYWRIGHT_BROWSERS_PATH="$T/none" shot url https://example.test/; assert_eq "$RC" 1 "no Chromium"
-  assert_eq "$(wc -l < "$T/err" | tr -d ' ')" 1 "one line"; assert_contains "$T/err" "npx -y @playwright/mcp install-browser chromium" "how to get it"
+  assert_eq "$(wc -l < "$T/err" | tr -d ' ')" 1 "one line"; assert_contains "$T/err" "get it with: ade setup --tools (on a server" "how to get it (A53)"
   [ ! -e "$(ev)" ] || fail "nothing saved without a browser"
-  PLAYWRIGHT_BROWSERS_PATH="$T/none" bash "$ADE" doctor > "$T/out" 2>&1; grep -q '^  chromium missing (extra: ade shot' "$T/out" || fail "ade doctor names a missing Chromium [$(cat "$T/out")]"
+  PLAYWRIGHT_BROWSERS_PATH="$T/none" bash "$ADE" doctor > "$T/out" 2>&1; grep -q "^  chromium missing (required: the agents' browser and ade shot" "$T/out" || fail "ade doctor names a missing Chromium [$(cat "$T/out")]"
   bash "$ADE" doctor > "$T/out" 2>&1; grep -q '^  chromium installed' "$T/out" || fail "ade doctor names Chromium"
 }
 

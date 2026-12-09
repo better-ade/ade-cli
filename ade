@@ -200,9 +200,9 @@ Hubs:
               code too); --print-link: the running page's address, else nothing and exit 1; --stop: stops the running
               one (Ctrl-C does too)
   setup       ade setup [--check | --test [provider|telegram] | --top | --telegram | --tools | --diagrams]: the guide, one step at a time (resumes where you are)
-  claude      ade claude [<hub>] [<folder>] [-- claude args]: the orchestrator at the hub root, as tab 0 of ade ui when tmux
-              is there (ADE_UI=off: in this terminal); with a folder, ade work <folder>; a hub path (. in a hub) picks
-              that hub over ADE_HUB
+  claude      ade claude [--new] [<hub>] [<folder>] [-- claude args]: the orchestrator at the hub root, as tab 0 of ade ui
+              when tmux is there (ADE_UI=off: in this terminal), going on with its last conversation (--new: a new
+              one); with a folder, ade work <folder>; a hub path (. in a hub) picks that hub over ADE_HUB
   hub         ade hub new <name> [--private|--public] [--dir <folder>] [--persona P --client C --owner O]
               | ade hub import <url|path> [--share|--handover|--clone] [--owner <name>] [--from <login|none>] [--name <new>] [--dir <folder>]
               | ade hub list | ade hub use <path>
@@ -826,9 +826,41 @@ repo_failure() {
     *) kind="repo-create"; why="GitHub did not make the repository $1: $FAIL_LINE" ;;
   esac
 }
+# A50: an existing folder takes a new hub when it holds nothing but what macOS puts there (.DS_Store, .localized);
+# those go before the clone. Any other entry, a dotfile too, and it is not empty.
+dir_emptyish() {
+  local f; [ -d "$1" ] && [ ! -L "$1" ] || return 1
+  for f in "$1"/* "$1"/.[!.]* "$1"/..?*; do { [ -e "$f" ] || [ -L "$f" ]; } || continue
+    case "${f##*/}" in .DS_Store|.localized) ;; *) return 1 ;; esac; done
+}
+dir_dotonly() {   # <dir>: not empty in that sense, yet only dotfiles in it (the guide's hint says why it is not asked)
+  local f; for f in "$1"/*; do { [ -e "$f" ] || [ -L "$f" ]; } && return 1; done; ! dir_emptyish "$1"
+}
+repo_name_safe() {   # <folder name>: a lower-case repository name made from it (MyHub: myhub, "my hub": my-hub)
+  local n; n="$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]\{1,\}/-/g; s/^-*//; s/-*$//' | cut -c1-64)"; n="${n%-}"
+  printf '%s' "${n:-hub}"
+}
+ask_repo_name() {   # [default]: a repository name into ANSWER, asked until it is valid (the folder is fixed: A50)
+  while :; do
+    ask_text "Name for your hub's GitHub repository (lower-case letters, digits and -):" "${1:-}"
+    matches "$ANSWER" '^[a-z0-9][a-z0-9-]{0,63}$' && return 0; ask_say "lower-case letters, digits and - only, at most 64; type it again"
+  done
+}
+# hub_clone_in <folder> <name> <vis>: GitHub makes <name> from the template and clones it into a hidden folder beside
+# <folder>; the clone then moves into <folder>, which stays (its inode: a shell in it stays there) and is left empty
+# when anything fails
+hub_clone_in() {
+  local t="$1" s f rc
+  s="$(mktemp -d "$(dirname "$t")/.ade-new.XXXXXX")" || { FAIL_LINE="cannot make a folder in $(tilde "$(dirname "$t")")"; return 1; }
+  run_logged "$s" gh repo create "$2" --template "$ADE_HUB_TEMPLATE" "$3" --clone; rc=$?
+  if [ "$rc" = 0 ]; then for f in "$s/$2"/* "$s/$2"/.[!.]* "$s/$2"/..?*; do { [ -e "$f" ] || [ -L "$f" ]; } || continue
+    mv -- "$f" "$t/" || { rc=1; FAIL_LINE="cannot move the clone into $(tilde "$t")"; break; }; done; fi
+  rm -rf -- "$s"; [ "$rc" = 0 ] || find "$t" -mindepth 1 -delete 2> /dev/null
+  return "$rc"
+}
 hub_again() { printf 'ade hub new %s' "$1"; [ "$2" = "$HOME/hubs" ] || printf ' --dir %s' "$(tilde "$2")"; [ "$3" != --public ] || printf ' --public'; }   # <name> <dir> <vis>
 hub_new() {
-  local name="${1:-}" vis=--private dir="$HOME/hubs" gh=1 target persona="" client="" owner="" resume=0 v why kind own=0; [ $# -gt 0 ] && shift
+  local name="${1:-}" vis=--private dir="$HOME/hubs" gh=1 target persona="" client="" owner="" resume=0 v why kind own=0 ex=0 in=""; [ $# -gt 0 ] && shift
   while [ $# -gt 0 ]; do case "$1" in
     --private|--public) vis="$1"; shift ;;
     --persona|--client|--owner) [ $# -ge 2 ] && [ -n "$2" ] || die 2 "$1 needs a value"
@@ -836,28 +868,33 @@ hub_new() {
       case "$1" in --persona) persona="$2" ;; --client) client="$2" ;; *) owner="$2" ;; esac; shift 2 ;;
     --dir) [ $# -ge 2 ] || die 2 "--dir needs a folder"; dir="$2"; shift 2 ;;
     --no-github) gh=0; shift ;;
+    --in) [ $# -ge 2 ] && [ -d "$2" ] || die 2 "--in needs a folder"; in="$(cd "$2" && pwd -P)"; shift 2 ;;   # A50: the hub is this folder; <name> names its repository
     *) die 2 "usage: ade hub new <name> [--private|--public] [--dir <folder>] [--persona P --client C --owner O]" ;;
   esac; done
   matches "$name" '^[a-z0-9][a-z0-9-]{0,63}$' || die 2 "hub names are lower-case letters, digits and - (start with a letter or digit, at most 64; e.g. acme-sre)"
   case "$dir" in /*) ;; *) dir="$PWD/$dir" ;; esac
-  target="$dir/$name"
+  target="$dir/$name"; [ -z "$in" ] || { dir="$(dirname "$in")"; target="$in"; }
   [ -n "$ASK_AGAIN" ] || own=1
   [ "$own" = 0 ] || ASK_AGAIN="$(hub_again "$name" "$dir" "$vis")"
-  if [ -e "$target" ]; then
-    [ -f "$target/.git/ade-hub-new" ] || die 2 "$target already exists; pick another name or --dir"
+  if [ -e "$target" ] && [ -f "$target/.git/ade-hub-new" ]; then
     resume=1; echo "Picking up the hub $name where its set-up stopped ($(tilde "$target"))."
+  elif [ -e "$target" ] && ! dir_emptyish "$target"; then die 2 "$target already exists; pick another name or --dir"
   elif [ "$gh" = 1 ]; then
+    [ ! -e "$target" ] || { ex=1; rm -f -- "$target/.DS_Store" "$target/.localized"; }   # A50: an empty folder takes the hub
     github_ready || exit $?
     mkdir -p "$dir" || die 1 "cannot create $dir"
-    until run_logged "$dir" gh repo create "$name" --template "$ADE_HUB_TEMPLATE" "$vis" --clone; do
-      [ ! -d "$target" ] || rm -rf -- "$target"   # a clone this try left half-made (the folder was not there before it)
+    until if [ "$ex" = 1 ]; then hub_clone_in "$target" "$name" "$vis"
+      else run_logged "$dir" gh repo create "$name" --template "$ADE_HUB_TEMPLATE" "$vis" --clone; fi; do
+      [ "$ex" = 1 ] || [ ! -d "$target" ] || rm -rf -- "$target"   # a clone this try left half-made (the folder was not there before it)
       repo_failure "$name"; failed "$kind" "$why" "$FAIL_FILE"
       case "$CHOICE" in sign-in) gh_login || true ;;
-        name) ask_hub_name "$dir"; name="$ANSWER"; target="$dir/$name"; [ "$own" = 0 ] || ASK_AGAIN="$(hub_again "$name" "$dir" "$vis")" ;; esac
+        name) if [ -n "$in" ]; then ask_repo_name; name="$ANSWER"   # A50: the folder stays the hub; only the repository is renamed
+          else ask_hub_name "$dir"; name="$ANSWER"; target="$dir/$name"; ex=0; [ "$own" = 0 ] || ASK_AGAIN="$(hub_again "$name" "$dir" "$vis")"; fi ;; esac
     done
   else
+    [ ! -e "$target" ] || { ex=1; rm -f -- "$target/.DS_Store" "$target/.localized"; }
     mkdir -p "$dir" || die 1 "cannot create $dir"
-    git clone -q "$ADE_HUB_TEMPLATE_URL" "$target" || die 1 "could not clone $ADE_HUB_TEMPLATE_URL"
+    git clone -q "$ADE_HUB_TEMPLATE_URL" "$target" || { [ "$ex" = 0 ] || find "$target" -mindepth 1 -delete 2> /dev/null; die 1 "could not clone $ADE_HUB_TEMPLATE_URL"; }
     git -C "$target" remote remove origin 2> /dev/null
   fi
   [ -x "$target/bin/init" ] || die 1 "$target has no bin/init; is $ADE_HUB_TEMPLATE the hub template?"
@@ -949,10 +986,12 @@ hub_import() {
 
 # ade with no arguments: what to do next (story A3)
 cmd_home() {
-  local hub err
+  local hub err nh=0
+  nohub_load home "$PWD" 0 || nh=$?   # A49: a repo in no hub asks how to load it (2: off a terminal, a hint below)
   if ! hub="$(find_hub 2> /dev/null)"; then
     err="$(find_hub 2>&1 > /dev/null)"; printf '%s' "$err" | grep -q "no hub found" || echo "$err" >&2
     guide_header; guide_list   # no hub yet: the guide's steps (A18); at a terminal, the offer to start it
+    [ "$nh" != 2 ] || nohub_hint
     if agent_context; then echo "A person runs ade setup at a terminal to set up; an agent cannot answer for you."; return 0; fi
     if [ -t 0 ] && [ -t 1 ]; then ASK_AGAIN="ade setup"
       ask_yn "Set up now?" y && { guide 1; exit $?; }
@@ -1025,21 +1064,28 @@ skips_permissions() {
 }
 
 cmd_claude() {
-  local a hub model name cl cfg
+  local a hub model name cl cfg sf sid fresh=0
   skips_permissions "$@" && die 2 "ade claude never skips permissions (refused: $SKIP_ARG)"
+  if [ "${1:-}" = --new ]; then fresh=1; shift; fi   # story A52: the main session starts fresh
   # ade claude <hub path> (. included): that hub, whatever ADE_HUB says; a folder after it is ade work there (story A35)
   if [ $# -gt 0 ] && [ "$1" != -- ] && is_hub "$1"; then
     ADE_HUB="$(cd "$1" && pwd)" || die 2 "cannot enter $1"; export ADE_HUB; shift
   elif [ -n "${ADE_HUB:-}" ] && a="$(pwd_hub)" && hub="$(find_hub)" && [ "$a" != "$hub" ]; then
     echo "ade: opening $(tilde "$hub") (ADE_HUB); this folder is in the hub $(tilde "$a"): ade claude . opens that one" >&2
   fi
+  # A49: a folder in no hub (the current one, or a folder given that is no hub) asks how to load it
+  if [ $# -eq 0 ] || [ "$1" = -- ]; then nohub_load claude "$PWD" 0 "$@"
+  elif [ -d "$1" ]; then a="$1"; shift; nohub_load claude "$a" 1 "$@"; set -- "$a" "$@"; fi
   if [ $# -gt 0 ] && [ "$1" != -- ]; then cmd_work "$@"; fi
   # with no arguments, at a terminal: the main agent runs as tab 0 of the hub's ade ui session and the person is
   # attached to it, so every later ade work is a tab beside it. Not inside that session (tab 0 runs this very
   # command), in an agent session, with ADE_UI=off, in the ADE app or without tmux; ade claude -- <args> runs here.
   if [ $# -eq 0 ] && [ -z "${ADE_UI_SESSION:-}" ] && [ -t 0 ] && [ -t 1 ] && ! agent_context && ui_wanted; then
     hub="$(find_hub)" || exit $?
-    if (sq "$hub"; sq "$(ade_self)") > /dev/null 2>&1; then conn_gate "$hub"; cmd_ui; exit $?; fi
+    if (sq "$hub"; sq "$(ade_self)") > /dev/null 2>&1; then
+      [ "$fresh" = 0 ] || rm -f "$hub/.local/root-session"   # tab 0 runs plain ade claude: it then starts fresh
+      conn_gate "$hub"; cmd_ui; exit $?
+    fi
   fi
   [ $# -gt 0 ] && shift
   hub="$(find_hub)" || exit $?; conn_gate "$hub"
@@ -1050,6 +1096,21 @@ cmd_claude() {
   enable_ade_plugin "$hub/.claude/settings.json" || exit 1
   cd "$hub" || die 1 "cannot enter $hub"
   HUB="$hub"; export HUB; [ -z "$cfg" ] || { CLAUDE_CONFIG_DIR="$cfg"; export CLAUDE_CONFIG_DIR; }
+  # story A52: the main session goes on where it stopped; only with no args after --, never in an agent session.
+  # Its id: .local/root-session at the hub root (here), a regular file, read at most 64 bytes, written by ade_write
+  if [ $# -eq 0 ] && ! agent_context; then
+    sf=".local/root-session"; sid=""; [ -f "$sf" ] && [ ! -L "$sf" ] && sid="$(head -c 64 "$sf" 2> /dev/null)"
+    if [ "$fresh" = 0 ] && valid_uuid "$sid" && session_file "$sid" > /dev/null; then set -- --resume "$sid"
+    else
+      [ "$fresh" = 1 ] || [ -z "$sid" ] || echo "ade: the last main session was not found; starting a new one" >&2
+      sid="$(new_uuid)" || die 1 "cannot make a session id"
+      write_py "$sf" "$sid" <<'PY' || die 1 "cannot write $hub/$sf"
+import sys
+ade_write(sys.argv[1], sys.argv[2] + "\n")
+PY
+      set -- --session-id "$sid"
+    fi
+  fi
   set -- --remote-control "$name" "$@"; [ -z "$model" ] || set -- --model "$model" "$@"   # opus[1m] never globbed
   exec "$cl" "$@"
 }
@@ -1624,7 +1685,8 @@ setup_focus() {   # focus agents: several; each signed in and live-tested; only 
 # words) is not a lock. Only a hub whose status has no "mode:" line at all (an older one) is read as before: the policy
 # allowlist with "groups: 0" is the lock, and no mode is shown.
 TG_PLUGIN="telegram@claude-plugins-official"
-TG_RUN=unknown; TG_POLICY=none; TG_LOCK=unknown; TG_MODE=""; TG_WHY=""; TG_STALE=""; TG_MODELINE=0
+TG_RUN=unknown; TG_POLICY=none; TG_LOCK=unknown; TG_MODE=""; TG_WHY=""; TG_STALE=""; TG_MODELINE=0; TG_NOTWHY=""
+# (TG_NOTWHY: the hub's reason, in its fixed words, when the session runs without its bot)
 # tg_chat <hub>: TG_RUN (running, unconnected, stopped, unknown), TG_POLICY (none, or the policy's name), TG_LOCK (yes:
 # the whole line is "telegram: policy allowlist, groups: 0, locked to you"; old: it is "telegram: policy allowlist,
 # groups: 0" with nothing after; else no), TG_MODELINE (1 when the status has a "mode:" line), TG_MODE (the mode a
@@ -1633,6 +1695,7 @@ TG_RUN=unknown; TG_POLICY=none; TG_LOCK=unknown; TG_MODE=""; TG_WHY=""; TG_STALE
 tg_chat() {
   local out first pol tl ml
   out="$(hub_run "$1" chat status 2> /dev/null < /dev/null | no_ctl)"; first="$(printf '%s\n' "$out" | head -1)"
+  TG_NOTWHY="$(printf '%s\n' "$first" | sed -n 's/.*channel not connected (\([^()]*\)).*/\1/p')"   # the hub's fixed words (K3)
   case "$first" in *"channel not connected"*) TG_RUN=unconnected ;; running*|*": running"*) TG_RUN=running ;;
     stopped*|*": stopped"*) TG_RUN=stopped ;; *) TG_RUN=unknown ;; esac
   pol="$(printf '%s\n' "$out" | sed -n 's/^telegram: policy \([a-z]*\).*/\1/p' | head -1)"; TG_POLICY="${pol:-none}"
@@ -1656,7 +1719,7 @@ tg_auto_means() {
   echo "refuses risky actions. To turn it off: HUB_CHAT_MODE=manual in hub.conf."
 }
 tg_bun() { tool_present bun || [ -x "$HOME/.bun/bin/bun" ]; }
-tg_left() {   # <hub>: the first thing not done (token bun plugin start pair allowlist test service); nothing when all is
+tg_left() {   # <hub>: the first thing not done (token bun plugin start restart pair allowlist test service); nothing when all is
   local hub="$1"
   key_stored "$hub" telegram < /dev/null || { echo token; return 0; }
   tg_bun || { echo bun; return 0; }
@@ -1665,7 +1728,7 @@ tg_left() {   # <hub>: the first thing not done (token bun plugin start pair all
   # not locked: the person's steps. A bot that already passed its test (HUB_CHAT=telegram) and still has the policy
   # allowlist stays on, in manual mode, and says so (tg_line); ade setup --telegram offers the lock again (tg_finish)
   if [ "$TG_POLICY" != allowlist ] || { ! tg_locked && [ "$(conf_get "$hub" HUB_CHAT)" != telegram ]; }; then
-    if [ "$TG_RUN" != running ]; then echo start; elif [ "$TG_POLICY" = none ]; then echo pair; else echo allowlist; fi
+    if [ "$TG_RUN" = unconnected ]; then echo restart; elif [ "$TG_RUN" != running ]; then echo start; elif [ "$TG_POLICY" = none ]; then echo pair; else echo allowlist; fi
     return 0
   fi
   [ "$(conf_get "$hub" HUB_CHAT)" = telegram ] || { echo test; return 0; }   # written once the test passed
@@ -1673,7 +1736,7 @@ tg_left() {   # <hub>: the first thing not done (token bun plugin start pair all
 }
 tg_what() {   # <id>: the one thing that is left, as what to do
   case "$1" in token) echo "enter your bot's token" ;; bun) echo "install bun" ;; plugin) echo "install the Telegram plugin" ;;
-    start) echo "start your bot's session" ;; pair) echo "pair your Telegram account" ;;
+    start) echo "start your bot's session" ;; restart) echo "restart your bot's session" ;; pair) echo "pair your Telegram account" ;;
     allowlist) echo "allow only your account" ;; test) echo "pass the bot's test" ;; service) echo "start it in the background" ;; esac
 }
 tg_state() {   # <hub>: on, "not finished: <what is left>" or off; 0 only when on
@@ -1691,6 +1754,11 @@ tg_show() {   # <hub> <start|pair|allowlist>: that one step, with the exact text
     start) echo "Your turn: open a second terminal window (keep this one open) and type:"
       echo "  $(tg_hub_cd "$1") && bin/chat start"
       echo "Claude Code opens there with your bot attached. Leave it open." ;;
+    restart) echo "Your turn: your bot is not connected to the session in your other window"
+      [ -z "$TG_NOTWHY" ] || echo "(the hub says: $TG_NOTWHY)."
+      echo "In that window type /exit, then:"
+      echo "  $(tg_hub_cd "$1") && bin/chat start"
+      echo "Your pairing is kept. Leave the new session open." ;;
     pair) echo "Your turn: in Telegram, send your bot any message. It replies with a pairing"
       echo "code. In the Claude Code window you opened, type (with your code):"
       echo "  /telegram:access pair <code>" ;;
@@ -1704,7 +1772,7 @@ tg_show() {   # <hub> <start|pair|allowlist>: that one step, with the exact text
 }
 tg_seen() {   # <start|pair|allowlist>: what the hub's bin/chat status says now, for the line when the step is not done
   case "$1:$TG_RUN" in
-    start:unconnected) echo "The session runs, but your bot has not connected to it yet" ;;
+    start:unconnected|restart:*) echo "The session runs, but your bot has not connected to it yet" ;;
     start:*) echo "The session with your bot is not running yet" ;;
     pair:*) echo "Your Telegram account is not paired yet" ;;
     *) if [ "$TG_POLICY" = allowlist ]; then echo "The bot is not locked to your account alone yet (policy allowlist, not locked)"
@@ -1715,17 +1783,17 @@ tg_person() {   # <hub> <step>: shown, waited for, checked (bin/chat status); 1 
   local hub="$1" id="$2" ok
   agent_context && { echo "The next step is for a person, at a terminal; an agent cannot do it."; return 1; }
   while :; do
-    [ "$id" != allowlist ] || tg_chat "$hub"
+    case "$id" in allowlist|restart) tg_chat "$hub" ;; esac   # the lock's mode words, the hub's reason
     tg_show "$hub" "$id"
     ask_read "Press Enter when done (or type later):" || { ask_stop; return 1; }
     [ "$ANSWER" != later ] || return 1
     tg_chat "$hub"; ok=0
-    case "$id" in start) [ "$TG_RUN" = running ] && ok=1 ;; pair) [ "$TG_POLICY" != none ] && ok=1 ;; allowlist) tg_locked && ok=1 ;; esac
+    case "$id" in start|restart) [ "$TG_RUN" = running ] && ok=1 ;; pair) [ "$TG_POLICY" != none ] && ok=1 ;; allowlist) tg_locked && ok=1 ;; esac
     [ "$ok" = 0 ] || break
     failed tg-wait "$(tg_seen "$id")" "the hub's own words: ade chat status"
     [ "$CHOICE" = again ] || return 1
   done
-  case "$id" in start) echo "checked: the session is running, with your bot connected" ;; pair) echo "checked: your Telegram account is paired" ;;
+  case "$id" in start|restart) echo "checked: the session is running, with your bot connected" ;; pair) echo "checked: your Telegram account is paired" ;;
     allowlist) echo "checked: only your account reaches the bot" ;; esac
 }
 tg_wait_running() {   # <hub>: up to ADE_TG_WAIT seconds (default 30) for bin/chat status to say running
@@ -1795,7 +1863,7 @@ setup_telegram() {
     case "$left" in
       "") break ;;
       token) tg_later token; return 0 ;;   # the key store no longer lists it
-      start|pair|allowlist) did=1; tg_person "$hub" "$left" || { tg_later "$left"; return 0; } ;;
+      start|restart|pair|allowlist) did=1; tg_person "$hub" "$left" || { tg_later "$left"; return 0; } ;;
       *) did=1; tg_auto "$hub" "$left" || { tg_later "$left"; return 0; } ;;
     esac
   done
@@ -1901,9 +1969,11 @@ GH_HOST=github.com
 gh_signed_in() { gh auth status --hostname "$GH_HOST" > /dev/null 2>&1 < /dev/null; }
 gh_account() { gh api user --jq .login 2> /dev/null < /dev/null | head -1 | no_ctl | tr -d ' ' | cut -c1-39; }   # the name, or nothing
 # in an ADE Computer gh's output passes through this relay unchanged (stdin stays the terminal), and the one-time
-# code it prints is shown again in block letters, large enough to copy by hand
+# code it prints is shown again in block letters, large enough to copy by hand. gh cannot prompt there (A59), so it
+# opens nothing: the relay opens the address gh prints, once, with $GH_OPEN when set (in its own session, so Ctrl-C
+# never reaches the browser; one line when it cannot start). Ctrl-C stops gh: exit 130; once gh has finished: gh's status.
 IFS= read -r -d '' GH_RELAY <<'PY' || true
-import fcntl, os, re, select, sys, termios
+import fcntl, os, re, select, signal, subprocess, sys, termios
 F = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-", (
  " ### |#   #|#####|#   #|#   #", "#### |#   #|#### |#   #|#### ", " ####|#    |#    |#    | ####", "#### |#   #|#   #|#   #|#### ",
  "#####|#    |#### |#    |#####", "#####|#    |#### |#    |#    ", " ####|#    |#  ##|#   #| ####", "#   #|#   #|#####|#   #|#   #",
@@ -1918,6 +1988,7 @@ F = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-", (
 def big(c):
     rows = ["  " + " ".join(F[ch].split("|")[r] for ch in c) for r in range(5)]
     return ("\nYour one-time code, large:\n\n" + "\n".join(r.rstrip() for r in rows) + "\n\n  " + " ".join(c) + "\n\n").encode()
+opener = os.environ.pop("GH_OPEN", "")
 m, s = os.openpty()
 try: fcntl.ioctl(s, termios.TIOCSWINSZ, fcntl.ioctl(1, termios.TIOCGWINSZ, b"\0" * 8))
 except OSError: pass
@@ -1926,25 +1997,54 @@ if pid == 0:
     os.close(m); os.dup2(s, 1); os.dup2(s, 2)
     if s > 2: os.close(s)
     os.execvp(sys.argv[1], sys.argv[1:])
-os.close(s); seen = set(); tail = b""
-while True:
-    try: d = os.read(m, 4096)
-    except OSError: break
-    if not d: break
-    os.write(1, d); tail = (tail + d)[-256:]
-    for x in re.finditer(rb"code: ([A-Z0-9]{4}-[A-Z0-9]{4})", tail):
-        if x.group(1) not in seen: seen.add(x.group(1)); os.write(1, big(x.group(1).decode()).replace(b"\n", b"\r\n"))
-_, st = os.waitpid(pid, 0)
-sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 1)
+E = rb"(?:\x1b\[[0-9;]*m)*"   # gh's colours, on a terminal
+st = opened = None
+try:
+    os.close(s); seen = set(); tail = b""
+    while True:
+        try: d = os.read(m, 4096)
+        except OSError: break
+        if not d: break
+        os.write(1, d); tail = (tail + d)[-256:]
+        for x in re.finditer(rb"code: " + E + rb"([A-Z0-9]{4}-[A-Z0-9]{4})", tail):
+            if x.group(1) not in seen: seen.add(x.group(1)); os.write(1, big(x.group(1).decode()).replace(b"\n", b"\r\n"))
+        u = opener and opened is None and re.search(rb"web browser: " + E + rb"(https://github\.com/[^\s\x1b]*)(?=[\s\x1b])", tail)
+        if u:
+            try: opened = subprocess.Popen([opener, u.group(1).decode()], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL, start_new_session=True)   # out of Ctrl-C's reach
+            except OSError:
+                opened = False; os.write(1, b"\r\nThis computer's browser did not open; open the address above yourself.\r\n")
+    _, st = os.waitpid(pid, 0)
+    if opened:
+        try: opened.wait(timeout=5)
+        except subprocess.TimeoutExpired: pass
+except KeyboardInterrupt:   # gh still running: stop it, 130; gh already finished (the wait for the browser): gh's own status
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    if st is None:
+        try: os.kill(pid, signal.SIGTERM); os.waitpid(pid, 0)
+        except (ProcessLookupError, ChildProcessError): pass
+        sys.exit(130)
+sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 130 if os.WTERMSIG(st) == signal.SIGINT else 1)
 PY
 # github_ready: gh installed (after a yes, from the package manager) and signed in (gh's browser flow), else one line
 # saying how to come back: exit 2 without a terminal or in an agent session, 1 when it did not finish
-# gh_login: GitHub's own sign-in on the person's terminal (GH_LOGIN_BROWSER: in an ADE Computer, what opens the address)
+# gh_login: GitHub's own sign-in on the person's terminal. In an ADE Computer (A59) gh cannot prompt
+# (GH_PROMPT_DISABLED), so ade does what gh's own yes would: the workflow scope and git set to use the sign-in;
+# GH_LOGIN_BROWSER is what opens the address (empty: nothing). Ctrl-C there: one line, exit 130.
 GH_LOGIN_BROWSER=""
 gh_login() {
+  local rc
   if agent_context; then echo "a person signs in to GitHub, at a terminal; an agent cannot"; return 1; fi
-  if in_computer; then GH_BROWSER="${GH_LOGIN_BROWSER:-true}" python3 -I -c "$GH_RELAY" gh auth login --hostname "$GH_HOST" --git-protocol https --web
-  else gh auth login --hostname "$GH_HOST" --git-protocol https --web; fi
+  in_computer || { gh auth login --hostname "$GH_HOST" --git-protocol https --web; return; }
+  trap : INT   # Ctrl-C ends the relay (it stops gh), then ade says how to come back; during setup-git, ade says so and goes on
+  GH_PROMPT_DISABLED=1 GH_BROWSER=true GH_OPEN="$GH_LOGIN_BROWSER" python3 -I -c "$GH_RELAY" \
+    gh auth login --hostname "$GH_HOST" --git-protocol https --web --scopes workflow; rc=$?
+  [ "$rc" != 130 ] || { echo; die 130 "GitHub sign-in stopped; run $ASK_AGAIN when you are ready"; }
+  if [ "$rc" = 0 ]; then
+    gh auth setup-git --hostname "$GH_HOST" < /dev/null || echo "git does not use the GitHub sign-in yet: run gh auth setup-git --hostname $GH_HOST"
+  fi
+  trap - INT
+  return "$rc"
 }
 github_ready() {
   if ! command -v gh > /dev/null 2>&1; then
@@ -1965,8 +2065,9 @@ github_ready() {
   echo "This runs GitHub's own sign-in (gh auth login --web): it shows a one-time code"
   echo "to type at github.com/login/device, on this machine or any other device."
   echo "ade never asks for a password or a token, and never sees one."
-  if in_computer; then GH_LOGIN_BROWSER=true   # gh opens nothing unless the person asks for this computer's browser
-    [ -n "${DISPLAY:-}" ] && ask_yn "Open the GitHub address in this computer's browser?" y && GH_LOGIN_BROWSER=xdg-open; fi
+  ask_yn "Sign in to GitHub now?" y || die 1 "GitHub sign-in skipped; your hub needs it: run $ASK_AGAIN when you are ready"
+  if in_computer; then GH_LOGIN_BROWSER=""   # the relay opens nothing unless the person asks for this computer's browser
+    [ -n "${DISPLAY:-}" ] && ask_yn "Type the code in this computer's browser? (no: on another device)" y && GH_LOGIN_BROWSER=xdg-open; fi
   until { gh_login; gh_signed_in; }; do failed gh-sign-in "The GitHub sign-in did not finish; your hub needs GitHub"; done
 }
 
@@ -1979,7 +2080,7 @@ guide_title() {
   case "$1" in claude-code) echo "Claude Code" ;; claude-sign-in) echo "Sign in to Claude" ;; github) echo "Sign in to GitHub" ;;
     hub) echo "Your hub" ;; tools) echo "Your tools (optional)" ;; project) echo "Your first project" ;; telegram) echo "Telegram (optional)" ;; esac
 }
-guide_hub() { (find_hub) 2> /dev/null; }
+guide_hub() { [ "${GUIDE_HERE:-0}" = 1 ] && return 1; (find_hub) 2> /dev/null; }   # A50: "here" chosen, no hub until it is made
 first_project() { local d; for d in "$1"/projects/*/; do [ -d "$d" ] && { basename "$d"; return 0; }; done; return 1; }
 guide_state() {   # <step>: its state in a few words; 0 when it is done (an optional one: when it is on)
   local hub p a; hub="$(guide_hub)" || hub=""
@@ -1990,7 +2091,8 @@ guide_state() {   # <step>: its state in a few words; 0 when it is done (an opti
       echo "not signed in" ;;
     github) command -v gh > /dev/null 2>&1 || { echo "GitHub CLI not installed"; return 1; }
       gh_signed_in && { a="$(gh_account)"; echo "signed in${a:+ as $a}"; return 0; }; echo "not signed in" ;;
-    hub) [ -n "$hub" ] || { echo "none yet"; return 1; }
+    hub) [ -z "${GUIDE_HERE_CAND:-}" ] || [ "${GUIDE_HERE_ASKED:-0}" = 1 ] || { echo "not yet: this folder ($(tilde "$(pwd -P)")) can be it"; return 1; }   # A50
+      [ -n "$hub" ] || { echo "none yet"; return 1; }
       [ -n "$(conf_get "$hub" HUB_ROOT_PROVIDER)" ] && { a="$(conf_get "$hub" HUB_PROVIDERS_UNTESTED)"; echo "$(hub_label "$hub") ($(tilde "$hub"))${a:+; $a not tested}"; return 0; }
       echo "$(hub_label "$hub"): its agents are not chosen yet" ;;
     tools) [ -n "$hub" ] || { echo "none yet"; return 1; }
@@ -2021,7 +2123,8 @@ guide_about() {   # <step>: what it is and what it changes, before it runs
       echo "sign-in is Claude Code's own, in your browser; ade stores nothing."
       echo "Never paste a key into a chat; a current hub stops it and tells you"
       echo "where it goes." ;;
-    hub) echo "Your hub is where ADE keeps its memory: a folder in ~/hubs, saved in a private"
+    hub) if [ "${GUIDE_HERE:-0}" = 1 ]; then echo "Your hub is where ADE keeps its memory: this folder ($(tilde "$(pwd -P)")), saved in a private"
+      else echo "Your hub is where ADE keeps its memory: a folder in ~/hubs, saved in a private"; fi
       echo "repository on your GitHub. ADE sets it up, then you pick its agents." ;;
     tools) echo "Optional: the tools you use for this work. ade connects the ones it has a recipe"
       echo "for (you sign in yourself, here) and notes the rest by name only; Enter skips." ;;
@@ -2088,6 +2191,52 @@ guide_git_identity() {
     git config --global user.email "$ANSWER" || die 1 "git could not save your email; run git config --global user.email you@example.com, then ade setup"; fi
   echo "checked: git commits here are by $(git config --get user.name 2> /dev/null || echo "${GIT_AUTHOR_NAME:-}") <$(git config --get user.email 2> /dev/null || echo "${GIT_AUTHOR_EMAIL:-}")>"
 }
+# A50: setup in an empty folder (or one holding only dotfiles) that is not inside a hub, while a hub is found elsewhere
+# (ADE_HUB, or the default hub): at a terminal the hub step asks whether this folder becomes the new hub (here) or that
+# hub is used (use); off a terminal or in an agent session, one line says how to make it one. GUIDE_HERE=1: here.
+# A hub whose set-up stopped in this folder (.git/ade-hub-new) is picked up here, whatever hub ADE_HUB names.
+GUIDE_HERE=0; GUIDE_HERE_ASKED=0; GUIDE_HERE_OLD=""; GUIDE_HUB_SRC=""; GUIDE_HERE_CAND=""
+here_hub() {   # [any]: the hub setup would use instead of this folder, when the question applies (any: also a folder
+  local d; pwd_hub > /dev/null 2>&1 && return 1   # holding only dotfiles, for the hint); else failure
+  d="$(pwd -P)"; [ "$d" != / ] && [ "$d" != "$HOME" ] || return 1
+  dir_emptyish "$d" || { [ "${1:-}" = any ] && dir_dotonly "$d"; } || return 1
+  (find_hub) 2> /dev/null
+}
+here_resume() {   # a half-made hub in this folder: picked up here (no question)
+  [ -f "$(pwd -P)/.git/ade-hub-new" ] || return 0
+  GUIDE_HERE=1; GUIDE_HERE_ASKED=1; [ -z "${ADE_HUB:-}" ] || [ "$ADE_HUB" = "$(pwd -P)" ] || GUIDE_HERE_OLD="$ADE_HUB"
+}
+hub_source() {   # <hub>: where setup found it
+  if [ -n "$GUIDE_HUB_SRC" ]; then echo "$GUIDE_HUB_SRC"
+  elif [ -n "${ADE_HUB:-}" ]; then [ -n "${ADE_UI_SESSION:-}" ] && echo "ADE_HUB, from this ade workspace" || echo ADE_HUB
+  elif [ "$(pwd_hub 2> /dev/null)" = "$1" ]; then echo "this folder"
+  else echo "your default hub"; fi
+}
+here_hint() {   # <hub>: off a terminal (or a folder with dotfiles in it), the one line
+  local d n; d="$(pwd -P)"; n="$(basename "$d")"
+  if dir_dotonly "$d"; then echo "this folder is not a hub; setup is using $(tilde "$1"). It is offered as a hub only when empty (it has $(cd "$d" && ls -A | head -3 | paste -sd , - | sed 's/,/, /g'))."
+  elif matches "$n" '^[a-z0-9][a-z0-9-]{0,63}$'; then echo "this folder is not a hub; setup is using $(tilde "$1"). To make it one: ade hub new $n --dir $(tilde "$(dirname "$d")")"
+  else echo "this folder is not a hub; setup is using $(tilde "$1"). To make it one: run ade setup in it at a terminal"; fi
+}
+guide_here() {   # once, before the hub step: ask here or use (GUIDE_HERE), or the hint off a terminal
+  local hub; [ "$GUIDE_HERE_ASKED" = 0 ] || return 0; GUIDE_HERE_ASKED=1
+  hub="$(here_hub any)" || return 0
+  { [ -t 0 ] && [ -t 1 ] && ! dir_dotonly "$(pwd -P)"; } || { here_hint "$hub"; return 0; }
+  ask_choice "This folder ($(tilde "$(pwd -P)")) is not a hub. Make it your new hub, or use $(hub_label "$hub") ($(hub_source "$hub"))?" here \
+    "here|make this folder your new hub" "use|use $(hub_label "$hub") ($(tilde "$hub"))" || exit 1
+  [ "$CHOICE" = here ] || return 0
+  GUIDE_HERE=1; [ -z "${ADE_HUB:-}" ] || GUIDE_HERE_OLD="$ADE_HUB"
+}
+guide_here_new() {   # the hub, made in this folder (or picked up there); then it is the hub for the rest of setup, whatever ADE_HUB was
+  local d n; d="$(pwd -P)"
+  if [ -f "$d/.git/ade-hub-new" ]; then n="$(head -1 "$d/.git/ade-hub-new")"; else n="$(basename "$d")"; fi
+  matches "$n" '^[a-z0-9][a-z0-9-]{0,63}$' || { ask_repo_name "$(repo_name_safe "$n")"; n="$ANSWER"; }   # the repository's name
+  (hub_new "$n" --in "$d") || exit $?
+  ADE_HUB="$d"; export ADE_HUB; GUIDE_HERE=0; GUIDE_HUB_SRC="made in this folder"
+}
+guide_here_tail() {   # the last line when ADE_HUB still names the old hub in the person's shell
+  [ -z "$GUIDE_HERE_OLD" ] || echo "ADE_HUB still points to $(tilde "$GUIDE_HERE_OLD") in this tab: open a new terminal, or run: unset ADE_HUB"
+}
 guide_run() {   # <step>: the step itself; it stops ade (exit) when it cannot finish
   local hub rc
   case "$1" in
@@ -2098,7 +2247,8 @@ guide_run() {   # <step>: the step itself; it stops ade (exit) when it cannot fi
       agent_context && die 2 "a person signs in to Claude; an agent cannot; then run ade setup"
       until claude auth login; do failed sign-in "The Claude sign-in did not finish"; [ "$CHOICE" = sign-in ] || return 0; done ;;
     github) github_ready ;;
-    hub) guide_hub > /dev/null || { guide_git_identity; guide_new_hub; }
+    hub) if [ "$GUIDE_HERE" = 1 ]; then guide_git_identity; guide_here_new
+      else guide_hub > /dev/null || { guide_git_identity; guide_new_hub; }; fi
       hub="$(find_hub)" || exit $?
       [ -n "$(conf_get "$hub" HUB_ROOT_PROVIDER)" ] || { setup_top "$hub"; setup_focus "$hub"; } ;;
     project) while :; do ( cmd_claude -- --permission-mode default "$SETUP_PROMPT" ); rc=$?; [ "$rc" != 0 ] || break
@@ -2188,8 +2338,11 @@ guide() {   # [1: the list is already shown]: exit 0 at the end, 1 when a step s
   herr="$( (find_hub) 2>&1 > /dev/null)"
   if [ -n "$herr" ] && ! printf '%s' "$herr" | grep -q "no hub found"; then echo "$herr" >&2; exit 2; fi
   ASK_AGAIN="ade setup"; GUIDE_ON=1; total="$(echo $GUIDE_STEPS | wc -w | tr -d ' ')"
+  here_resume   # A50: a half-made hub here is picked up; else, at a terminal, the list says this folder can be the hub
+  if [ "$GUIDE_HERE_ASKED" = 0 ] && [ -t 0 ] && [ -t 1 ] && ! agent_context; then GUIDE_HERE_CAND="$(here_hub)" || GUIDE_HERE_CAND=""; fi
   [ "${1:-0}" = 1 ] || { guide_header; guide_list; }
-  agent_context && die 2 "ade setup asks a person at a terminal; it refuses inside a Claude Code session (an agent cannot answer for you)"
+  if agent_context; then hub="$(here_hub any)" && here_hint "$hub"
+    die 2 "ade setup asks a person at a terminal; it refuses inside a Claude Code session (an agent cannot answer for you)"; fi
   setup_tools_steps
   for id in $GUIDE_STEPS; do n=$((n + 1))
     if [ "$id" = tools ]; then   # offered in every run once the hub is there: what is connected, and the rest
@@ -2197,6 +2350,7 @@ guide() {   # [1: the list is already shown]: exit 0 at the end, 1 when a step s
       pre=1; [ "$STYLE" = plain ] || { guide_state tools > /dev/null || pre=0; }
       echo; st_say head "Step $n of $total: $(guide_title "$id")"; guide_about "$id"; guide_run "$id"; guide_said "$id" "$pre"; continue
     fi
+    [ "$id" != hub ] || guide_here
     st="$(guide_state "$id")" && continue
     # an optional step: offered in a run that did a required step, and picked up again once it was started
     case " $GUIDE_OPTIONAL " in *" $id "*) [ "$did" = 1 ] || case "$st" in "not finished"*) ;; *) continue ;; esac ;; *) did=1 ;; esac
@@ -2207,18 +2361,19 @@ guide() {   # [1: the list is already shown]: exit 0 at the end, 1 when a step s
     guide_state "$id" > /dev/null || { left="$n ($(guide_title "$id"))"; break; }; done
   echo
   if [ "$STYLE" != plain ]; then for id in $GUIDE_OPTIONAL; do guide_state "$id" > /dev/null || skipped="$skipped, $(guide_title "$id")"; done; fi
-  if [ -n "$left" ]; then echo "Not finished: step $left; run ade setup to pick up there."; st_summary "${GUIDE_DID#, }" "${skipped#, }" "step $left"; return 0; fi
+  if [ -n "$left" ]; then echo "Not finished: step $left; run ade setup to pick up there."; guide_here_tail; st_summary "${GUIDE_DID#, }" "${skipped#, }" "step $left"; return 0; fi
   hub="$(guide_hub)"; echo "All set: your hub $(hub_label "$hub") is ready ($(tilde "$hub"))."
-  echo "next: type ade to open your workspace (your main agent, and a tab per agent)"
+  echo "next: type ade to open your workspace (your main agent, and a tab per agent)"; guide_here_tail
   st_summary "${GUIDE_DID#, }" "${skipped#, }" ""
 }
 # guide_said <step> <1: it was done before>: guide_checked's line; at a terminal (story U10) with its mark, and a step
 # done by this run is named in the summary (GUIDE_DID)
 GUIDE_DID=""
+guide_did_hub() { local h; [ "$1" = hub ] && h="$(guide_hub)" && echo " ($(tilde "$h"), $(hub_source "$h"))"; }   # A50: which hub
 guide_said() {
   local line; [ "$STYLE" = plain ] && { guide_checked "$1"; return; }
   line="$(guide_checked "$1")"
-  if guide_state "$1" > /dev/null; then st_say ok "$line"; [ "$2" = 1 ] || GUIDE_DID="$GUIDE_DID, $(guide_title "$1")"
+  if guide_state "$1" > /dev/null; then st_say ok "$line"; [ "$2" = 1 ] || GUIDE_DID="$GUIDE_DID, $(guide_title "$1")$(guide_did_hub "$1")"
   else case "$line" in *"Telegram is off"|*"no tools connected"*) st_say skip "$line" ;; *) st_say warn "$line" ;; esac; fi
 }
 
@@ -2326,6 +2481,7 @@ ui_ensure() {
 # session as a tab named after the folder. A hub that opens the tab itself leaves nothing to take in.
 cmd_work() {
   local hub s sock before n a tab="" rc RUN_HUB_WAIT=0 cl
+  [ $# -gt 0 ] || nohub_load work "$PWD" 0   # A49: no folder, a repo in no hub: ask how to load it
   # the hub's Claude Code command first: without it nothing starts (no tab, no session; ade setup --check agrees)
   # (--claude CMD is the one bin/work runs instead; a Gemini session runs no Claude Code and bin/work checks its CLI)
   if [ $# -gt 0 ] && hub="$(find_hub 2> /dev/null)"; then cl="$(hub_claude_cmd "$hub")"; a=""
@@ -2762,6 +2918,15 @@ shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 confirm() { local ASK_EOF=no; ask_yn "$1" n; }
 # reset and uninstall ask a person at a terminal: answers come from /dev/tty, never a pipe or an agent session
 agent_context() { [ -n "${CLAUDECODE:-}${CLAUDE_CODE_ENTRYPOINT:-}${CLAUDE_CODE_SESSION_ID:-}${CLAUDE_PID:-}${CLAUDE_CODE_CHILD_SESSION:-}${CLAUDE_CODE_EXECPATH:-}" ]; }
+# valid_uuid <s>: a lower-case uuid and nothing else, so a saved id reaches a path or a flag as nothing else (story A52)
+valid_uuid() { local h='[0123456789abcdef]'; [[ $1 =~ ^$h{8}-$h{4}-$h{4}-$h{4}-$h{12}$ ]]; }
+# new_uuid: a lower-case uuid (macOS uuidgen prints upper case; a minimal Linux may have no uuidgen; python3 is ade's)
+new_uuid() { local u; u="$(uuidgen 2> /dev/null || cat /proc/sys/kernel/random/uuid 2> /dev/null || python3 -c 'import uuid; print(uuid.uuid4())' 2> /dev/null)"
+  u="$(printf '%s' "$u" | tr 'A-F' 'a-f')"; valid_uuid "$u" && echo "$u"; }
+# session_file <id>: the conversation Claude Code saved for <id> when it ran in this folder (story A52): <its config
+# folder>/projects/<this folder's physical path, each character but A-Z a-z 0-9 made a ->/<id>.jsonl. Only this
+# folder's (that --resume finds one saved under another folder is unchecked): a hub that moved starts a new one.
+session_file() { local f; f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')/$1.jsonl"; [ -f "$f" ] && echo "$f"; }
 tty_ready() {
   agent_context && die 2 "ade $1 asks a person at a terminal; it refuses inside a Claude Code session (an agent cannot answer for you); nothing changed"
   { [ -t 0 ] && : < /dev/tty; } 2> /dev/null || die 2 "ade $1 asks a person at a terminal; it refuses piped or missing answers; nothing changed"
@@ -4948,35 +5113,38 @@ clip_copy() {   # <path>: onto the clipboard on stdin (clip_cmd), shell-quoted u
 
 # the tools ade uses: the required ones (checked by install.sh and ade setup) and the viewer extras (one step in ade
 # setup); ade setup --tools installs what is missing with Homebrew (macOS) or apt (Ubuntu), after a yes at a terminal;
-# bun comes from its own release (bun_install), with neither
-REQUIRED_TOOLS="git python3 curl tmux gh gitleaks bun"   # curl before bun: bun_fetch downloads with it (A22)
+# bun comes from its own release (bun_install), with neither; node on Linux from nodejs.org (node_install), never apt;
+# Chromium from the pinned Playwright MCP (chromium_install)
+REQUIRED_TOOLS="git python3 curl tmux gh gitleaks bun node chromium"   # curl before bun (A22); node before chromium (A53)
 EXTRA_TOOLS="yazi bat glow poppler chafa code"
 tool_bin() { local c; for c in "$1" $([ "$1" = bat ] && echo batcat); do command -v "$c" 2> /dev/null && return 0; done; return 1; }   # Ubuntu names bat batcat
-tool_present() { case "$1" in poppler) command -v pdftotext && command -v pdftoppm ;; *) tool_bin "$1" ;; esac > /dev/null 2>&1; }
+tool_present() { case "$1" in poppler) command -v pdftotext && command -v pdftoppm ;; node) node_ok && ! node_stale ;;
+  chromium) shot_py chromium ;; *) tool_bin "$1" ;; esac > /dev/null 2>&1; }
 tools_missing() { local t out=""; for t in "$@"; do tool_present "$t" || out="${out:+$out }$t"; done; echo "$out"; }
 tool_what() {
   case "$1" in
     git) echo "required: hubs and projects are git repositories" ;; python3) echo "required: ade reads JSON with it" ;;
-    curl) echo "required: ade downloads bun, Claude Code and its updates with it" ;;
+    curl) echo "required: ade downloads bun, node (Linux), Claude Code and its updates with it" ;;
     tmux) echo "required: ade ui" ;; gh) echo "required: ade hub new on GitHub" ;;
     gitleaks) echo "required: the hub's secret scan before each save" ;; bun) echo "required: the Telegram plugin runs on it" ;;
+    node) echo "required: the agents' browser runs on it (node $NODE_MIN or newer, with npx)" ;;
+    chromium) echo "required: the agents' browser and ade shot (Playwright's Chromium)" ;;
     yazi) echo "extra: ade files with ADE_FILES=yazi; not read-only" ;; bat) echo "extra: syntax colours in ade view, else less -N" ;;
     glow) echo "extra: Markdown rendered in ade view, else plain text" ;; poppler) echo "extra: PDF pages in ade view (pdftotext, pdftoppm)" ;;
     chafa) echo "extra: images on more terminals" ;; code) echo "extra: Visual Studio Code, for c in ade files and ade view" ;;
   esac
 }
-tool_pkg() { case "$1:$2" in brew:python3) echo python ;; brew:code) echo visual-studio-code ;; apt:poppler) echo poppler-utils ;; apt:yazi|apt:glow|apt:code) ;; *) echo "$2" ;; esac; }   # <brew|apt> <tool>
+tool_pkg() { case "$1:$2" in brew:python3) echo python ;; brew:code) echo visual-studio-code ;; apt:poppler) echo poppler-utils ;; apt:node|apt:yazi|apt:glow|apt:code) ;; *) echo "$2" ;; esac; }   # <brew|apt> <tool>
 tool_page() {   # <tool>: where to get a tool apt does not have
   case "$1" in yazi) echo "https://github.com/sxyazi/yazi/releases (ade works without it)" ;; glow) echo "https://github.com/charmbracelet/glow/releases (ade works without it)" ;; esac
 }
-tools_report() {   # ade doctor: each tool, installed or missing
+tools_report() {   # ade doctor: each tool, installed or missing (node: out of date, A54)
   local t; echo "ade tools:"
   for t in $REQUIRED_TOOLS $EXTRA_TOOLS; do
-    if tool_present "$t"; then printf '  %-8s installed\n' "$t"; else printf '  %-8s missing (%s)\n' "$t" "$(tool_what "$t")"; fi
+    if tool_present "$t"; then printf '  %-8s installed\n' "$t"
+    elif [ "$t" = node ] && node_ok; then printf '  %-8s out of date (%s in ~/.local/node; ade setup --tools puts in v%s)\n' node "$(plain "$(node_local_v)")" "$NODE_VERSION"
+    else printf '  %-8s missing (%s)\n' "$t" "$(tool_what "$t")"; fi
   done
-  # Playwright's Chromium (ade shot): the hub's browser, found where the hub finds it; ade setup --tools does not install it
-  if shot_py chromium > /dev/null 2>&1; then printf '  %-8s installed\n' chromium
-  else printf '  %-8s missing (%s)\n' chromium "extra: ade shot url and ade shot agent; npx -y @playwright/mcp install-browser chromium"; fi
   # story U6: the diagram drawer (mermaid), pinned by its sha256; ade setup --diagrams fetches it
   if mermaid_present; then printf '  %-8s installed\n' mermaid
   else printf '  %-8s missing (%s)\n' mermaid "extra: diagrams in ade web's Docs page; ade setup --diagrams adds it"; fi
@@ -4994,12 +5162,131 @@ install_why() {
     *"not trusted"*|*"tap trust"*) case "$2" in *" "*) echo "Homebrew does not trust one of its taps yet (see brew trust)" ;; *) echo "Homebrew does not trust the ${2##*/} tap yet" ;; esac ;;
   esac
 }
-tools_install() {   # <tool>...: the packages (pkgs_install), then bun from its release (bun_install); 1 = one is not installed
-  local t bun=0 rc=0 others=(); TOOLS_WHY=""
-  for t in "$@"; do if [ "$t" = bun ]; then bun=1; else others+=("$t"); fi; done
+tools_install() {   # <tool>...: the packages (pkgs_install), bun (bun_install), node (Homebrew's on the Mac, else node_install), then Chromium (chromium_install); 1 = one is not installed
+  local t bun=0 nod=0 chr=0 rc=0 others=(); TOOLS_WHY=""
+  for t in "$@"; do case "$t" in bun) bun=1 ;; node) if on_macos; then others+=(node); else nod=1; fi ;; chromium) chr=1 ;; *) others+=("$t") ;; esac; done
   [ "${#others[@]}" = 0 ] || pkgs_install "${others[@]}" || rc=1
   [ "$bun" = 0 ] || bun_install || rc=1
+  [ "$nod" = 0 ] || node_install || rc=1
+  [ "$chr" = 0 ] || chromium_install || rc=1
   return "$rc"
+}
+# the agents' browser (story A53): Playwright's Chromium from the pinned Playwright MCP, the same pin as the hub's
+# browser_mcp_pkg and ade-computer's PLAYWRIGHT_MCP_VERSION (.ade/context/browser-pin.md); the OS decides how, and
+# anything else installs nothing. Asked at a terminal, like the packages; never from an agent session.
+BROWSER_MCP_PKG="@playwright/mcp@0.0.84"
+chromium_install() {   # 1 = not installed
+  local cmd="npx -y $BROWSER_MCP_PKG install-browser chromium"
+  if on_macos; then :
+  elif [ "$(uname 2> /dev/null)" = Linux ] && command -v apt-get > /dev/null 2>&1; then cmd="npx -y $BROWSER_MCP_PKG install-browser --with-deps chromium"
+  else echo "chromium: ade installs it on macOS and Ubuntu; here, run: $cmd"; return 1; fi
+  case "$(uname -m 2> /dev/null)" in x86_64|amd64|arm64|aarch64) ;; *) echo "chromium: Playwright has no Chromium for $(uname -m 2> /dev/null)"; return 1 ;; esac
+  node_ok || { echo "chromium: needs node $NODE_MIN or newer (with npx) first; found $(node_found); then ade setup --tools"; return 1; }
+  if agent_context; then echo "ade installs nothing from an agent session; run it yourself at a terminal: $cmd"; return 1; fi
+  { [ -t 0 ] && : < /dev/tty; } 2> /dev/null || { echo "to install Chromium, run at a terminal: $cmd (or ade setup --tools)"; return 1; }
+  tty_confirm "Install Chromium for the agents' browser (about 150 MB)? This runs: $cmd" || { echo "nothing installed (later: ade setup --tools)"; return 1; }
+  # cmd: ade's own words (the pinned package above), split on purpose. From $HOME, never the folder ade was started in:
+  # npm reads that folder's .npmrc (registry=) and node_modules; not a temp folder either (npm looks upward into /tmp).
+  # A relative PLAYWRIGHT_BROWSERS_PATH still means the start folder.
+  ( case "${PLAYWRIGHT_BROWSERS_PATH:-}" in ""|/*|0) ;; *) PLAYWRIGHT_BROWSERS_PATH="$PWD/$PLAYWRIGHT_BROWSERS_PATH"; export PLAYWRIGHT_BROWSERS_PATH ;; esac
+    cd "$HOME" && $cmd && shot_py chromium > /dev/null 2>&1 ) || { echo "chromium: not installed ($cmd)"; return 1; }
+  echo "chromium: installed"
+}
+# node 20 or newer, with npx (story A53): the agents' browser runs on it; the pinned Playwright (1.65) needs node 20.
+# On the Mac it is Homebrew's node (pkgs_install). On Linux it is the pinned release from nodejs.org, never apt's
+# (Ubuntu's is 12 or 18, too old; the owner's "A53 b", 2026-12-06): the .tar.gz for this CPU, its sha256 checked
+# against the pin below, unpacked into ~/.local/node. No environment variable changes the pins (tests patch a copy of
+# ade). NODE_VERSION is ade-computer's image/versions.env NODE_VERSION: a change to one changes both
+# (.ade/context/browser-pin.md).
+NODE_MIN=20
+NODE_VERSION="24.22.3"
+NODE_DIST="https://nodejs.org/dist"
+# the sha256s of node-v24.22.3-linux-x64.tar.gz and node-v24.22.3-linux-arm64.tar.gz, from
+# https://nodejs.org/dist/v24.22.3/SHASUMS256.txt (signed by the releaser in SHASUMS256.txt.asc)
+NODE_SHA256_LINUX_X64="061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2"
+NODE_SHA256_LINUX_ARM64="261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8"
+NODE_RC_MARK="# added by ade: node"
+node_ok() {   # npx on PATH, and node NODE_MIN or newer
+  local v; command -v npx > /dev/null 2>&1 || return 1
+  v="$(node -p 'process.versions.node.split(".")[0]' 2> /dev/null < /dev/null)"
+  matches "$v" '^[0-9]+$' && [ "$v" -ge "$NODE_MIN" ]
+}
+# node_stale (Linux): ~/.local/node holds a node that is not NODE_VERSION (ade owns that folder; A54)
+node_local_v() { "$HOME/.local/node/bin/node" --version 2> /dev/null < /dev/null; }
+node_stale() { [ "$(uname -s 2> /dev/null)" = Linux ] && [ -x "$HOME/.local/node/bin/node" ] && [ "$(node_local_v)" != "v$NODE_VERSION" ]; }
+# node_found: the node on PATH, for a message: "v18.19.1 at /usr/bin/node", "no node", plus ", no npx"
+node_found() { local n; n="$(command -v node 2> /dev/null)"
+  if [ -n "$n" ]; then printf '%s at %s' "$(plain "$(node --version 2> /dev/null < /dev/null || echo "a node that does not run")")" "$n"; else printf 'no node'; fi
+  command -v npx > /dev/null 2>&1 || printf ', no npx'; }
+# node_path, on every ade run on Linux: the node in ~/.local/node (node_install's) comes first on PATH, for ade and
+# what it runs (the hub's scripts), ahead of an older node elsewhere; unlike bun_path, which leaves a bun already on
+# PATH alone
+node_path() {
+  [ "$(uname -s 2> /dev/null)" = Linux ] || return 0   # ade puts node there only on Linux (node_install); elsewhere it is not ade's
+  [ -x "$HOME/.local/node/bin/node" ] || return 0
+  case "$PATH" in "$HOME/.local/node/bin:"*) return 0 ;; esac
+  PATH="$HOME/.local/node/bin:$PATH"; export PATH; hash -r
+}
+# node_rc: one marked line in the start file bun_rc picks (rc_file), so a new terminal finds this node first; said
+# first and never added twice
+node_rc() {
+  local f line; f="$(rc_file)"
+  ! grep -qF '.local/node/bin' "$HOME/$f" 2> /dev/null || return 0
+  # shellcheck disable=SC2016  # the line as it goes into the file: the shell that reads it expands it
+  line='export PATH="$HOME/.local/node/bin:$PATH"'"   $NODE_RC_MARK"
+  # shellcheck disable=SC2088  # a literal ~ for the person to read
+  echo "ade adds one line to ~/$f, so a new terminal finds this node first:"; echo "  $line"
+  { { [ ! -s "$HOME/$f" ] || [ -z "$(tail -c 1 "$HOME/$f")" ] || echo; } && printf '%s\n' "$line"; } 2> /dev/null >> "$HOME/$f" ||
+    echo "ade could not write ~/$f; add that line to it yourself"
+}
+# node_place <folder>: the unpacked node becomes ~/.local/node. It is moved beside it first (node.ade-new, the same
+# filesystem), then renamed in; an existing ~/.local/node is moved aside (node.ade-old) and removed only once the new
+# one is in place, so a cut-off run never leaves a half folder at ~/.local/node. 1 = not placed (the old one kept)
+node_place() {
+  local d="$HOME/.local"
+  { mkdir -p "$d" && rm -rf -- "$d/node.ade-new" "$d/node.ade-old" && mv -- "$1" "$d/node.ade-new"; } 2> /dev/null || { rm -rf -- "$d/node.ade-new"; return 1; }
+  if [ -e "$d/node" ] || [ -L "$d/node" ]; then mv -- "$d/node" "$d/node.ade-old" 2> /dev/null || { rm -rf -- "$d/node.ade-new"; return 1; }; fi
+  if ! mv -- "$d/node.ade-new" "$d/node" 2> /dev/null; then
+    { [ ! -e "$d/node.ade-old" ] && [ ! -L "$d/node.ade-old" ]; } || mv -- "$d/node.ade-old" "$d/node"
+    rm -rf -- "$d/node.ade-new"; return 1
+  fi
+  rm -rf -- "$d/node.ade-old"
+}
+# node_install (Linux): the pinned node from nodejs.org, after a yes typed at a terminal, as bun_install asks (never
+# piped, without a terminal, or from an agent session). 0 = installed; 1 = not (said why)
+node_install() {
+  local cpu want tar top tmp why="" r
+  if [ "$(uname -s 2> /dev/null)" != Linux ]; then
+    echo "node: ade installs it on macOS (Homebrew) and Linux; get node $NODE_MIN or newer from https://nodejs.org/en/download"; return 1
+  fi
+  case "$(uname -m 2> /dev/null)" in x86_64|amd64) cpu=x64; want="$NODE_SHA256_LINUX_X64" ;; aarch64|arm64) cpu=arm64; want="$NODE_SHA256_LINUX_ARM64" ;;
+    *) echo "node: nodejs.org has no node ade knows for $(uname -m 2> /dev/null); get node $NODE_MIN or newer from https://nodejs.org/en/download"; return 1 ;; esac
+  top="node-v$NODE_VERSION-linux-$cpu"; tar="$top.tar.gz"
+  if agent_context; then echo "ade installs nothing from an agent session; run it yourself at a terminal: ade setup --tools"; return 1; fi
+  { [ -t 0 ] && : < /dev/tty; } 2> /dev/null || { echo "to install node, run at a terminal: ade setup --tools"; return 1; }
+  echo "node $NODE_VERSION: ade downloads $tar (about 55 MB) from nodejs.org,"
+  # shellcheck disable=SC2088  # a literal ~ for the person to read
+  echo "checks its pinned sha256 and puts it in ~/.local/node. apt is not used, and no script is run."
+  # shellcheck disable=SC2088
+  { [ ! -e "$HOME/.local/node" ] && [ ! -L "$HOME/.local/node" ]; } || echo "The node now in ~/.local/node is replaced, with any npm -g packages in it."
+  tty_confirm "Install node now?" || { echo "nothing installed (later: ade setup --tools)"; return 1; }
+  echo "downloading node $NODE_VERSION from nodejs.org"
+  tmp="$(mk_tmp)" || { echo "node: ade could not make a temp folder for the download; nothing installed"; return 1; }
+  if ! bun_get "$NODE_DIST/v$NODE_VERSION/$tar" "$tmp/node.tar.gz"; then
+    why="the download of $tar did not finish ($(plain "$(tail -1 "$tmp/node.tar.gz.err" 2> /dev/null)"))"
+  elif [ "$(sha256_of "$tmp/node.tar.gz" 2> /dev/null)" != "$want" ]; then why="$tar does not match its pinned sha256"
+  elif ! r="$( { mkdir "$tmp/u" && LC_ALL=C tar -xzf "$tmp/node.tar.gz" -C "$tmp/u" --no-same-owner; } 2>&1 < /dev/null > /dev/null )"; then
+    r="$(printf '%s\n' "$r" | grep -vF -e 'Exiting with failure status' -e 'Error is not recoverable' -e 'Error exit delayed' | tail -1)"
+    why="$tar could not be unpacked ($(plain "${r:-tar gave no reason}"))"
+  elif ! [ -x "$tmp/u/$top/bin/node" ] || ! [ -x "$tmp/u/$top/bin/npx" ]; then why="$tar has no bin/node or bin/npx"
+  elif [ "$("$tmp/u/$top/bin/node" --version 2> /dev/null < /dev/null)" != "v$NODE_VERSION" ]; then why="node $NODE_VERSION does not run on this computer; get node $NODE_MIN or newer from https://nodejs.org/en/download"
+  elif ! node_place "$tmp/u/$top"; then why="ade could not write ~/.local/node"
+  fi
+  rm_tmp "$tmp"
+  [ -z "$why" ] || { echo "node: $why; nothing installed"; return 1; }
+  node_path; node_rc
+  echo "installed: node $NODE_VERSION in ~/.local/node"
+  echo "Open a new terminal, and restart ade ui if it is running, so they find this node."
 }
 pkgs_install() {   # <tool>...: one question at a terminal, then brew install or apt-get install -y; 1 = not installed
   local m="" t p pkgs="" cmd pre rc tmp; TOOLS_WHY=""
@@ -5100,11 +5387,12 @@ with z.open(i) as src, open(sys.argv[3], "wb") as dst:
 PY
 }
 # bun_rc: ~/.bun/bin is not on PATH: this ade's own PATH (and so what it runs), and one marked line in the person's
-# shell start file (~/.zshrc for zsh, ~/.bashrc for bash, ~/.profile otherwise), said first and never added twice
+# shell start file (rc_file: ~/.zshrc for zsh, ~/.bashrc for bash, ~/.profile otherwise), said first, never added twice
+rc_file() { case "${SHELL:-}" in */zsh) echo .zshrc ;; */bash) echo .bashrc ;; *) echo .profile ;; esac; }
 bun_rc() {
   local f line
   case ":$PATH:" in *":$HOME/.bun/bin:"*) [ "$BUN_PATH_ADDED" = 1 ] || return 0 ;; *) PATH="$HOME/.bun/bin:$PATH"; export PATH; hash -r ;; esac
-  case "${SHELL:-}" in */zsh) f=.zshrc ;; */bash) f=.bashrc ;; *) f=.profile ;; esac
+  f="$(rc_file)"
   ! grep -qF '.bun/bin' "$HOME/$f" 2> /dev/null && ! grep -qF 'BUN_INSTALL' "$HOME/$f" 2> /dev/null || return 0
   # shellcheck disable=SC2016  # the line as it goes into the file: the shell that reads it expands it
   line='export PATH="$HOME/.bun/bin:$PATH"'"   $BUN_RC_MARK"
@@ -8018,6 +8306,7 @@ project_one() {
     [ -n "$(proj_checkouts "$f/ACCESS.md" | grep -xF -- "$P_REPO")" ] ||
     { P_ERR="projects/$name was made, but its ACCESS.md Code row could not be written: add the checkout there by hand"; P_DETAILS="projects/$name/ACCESS.md"; return 1; }
   echo "  ACCESS.md: $(plain "$remote"), $(plain "$co"), branch $(plain "$br")"
+  nohub_plain_drop "$P_REPO"   # A49: a project now, no longer a plain session's folder
   [ "$4" = 1 ] || return 0
   if [ "$5" = 1 ] || { local ASK_EOF=no; ask_yn "  copy the ADE method into it (ade init; nothing is overwritten)?" n; }; then
     run_logged "$P_REPO" "$(ade_self)" init || echo "  ade init did not finish there ($(plain "$FAIL_LINE")); the project is added, run ade init in it later"
@@ -8082,6 +8371,8 @@ project_add() {
   done
   if [ "$scanned" = 1 ]; then [ "${#args[@]}" = 0 ] && [ -z "$name" ] || die 2 "--scan takes one folder, and no --name"
   else [ "${#args[@]}" -gt 0 ] || die 2 "$PROJECT_USAGE"; [ -z "$name" ] || [ "${#args[@]}" = 1 ] || die 2 "--name goes with one repo"; fi
+  # A49: no hub and one folder: ask how to load it (a new hub, and then the add here, is one answer)
+  [ "$scanned" = 1 ] || [ "${#args[@]}" != 1 ] || [ ! -d "${args[0]}" ] || nohub_load add "${args[0]}" 0
   hub="$(find_hub)" || exit $?
   if [ "$scanned" = 1 ]; then
     echo "git repos in $(plain "$(tilde "$(phys "$scan")")"):"
@@ -8113,6 +8404,107 @@ EOF
     else for n in "${ok[@]}"; do echo "start it later: ade work projects/$n"; done; fi
   fi
   [ "$bad" = 0 ] || { echo "$bad of ${#args[@]} failed; the rest are done" >&2; return 1; }
+}
+
+# --- a project folder in no hub (story A49; contract: .ade/context/nohub.md) ---
+# ~/.config/ade/plain: the repos whose owner chose "plain", one physical path per line; replaced with write_conf_file
+nohub_plain_has() { [ -f "$CONF_DIR/plain" ] && grep -qxF -- "$1" "$CONF_DIR/plain"; }
+nohub_plain_add() { nohub_plain_has "$1" && return 0; { cat "$CONF_DIR/plain" 2> /dev/null; printf '%s\n' "$1"; } | write_conf_file plain; }
+nohub_plain_drop() { nohub_plain_has "$1" || return 0; { grep -vxF -- "$1" "$CONF_DIR/plain" || true; } | write_conf_file plain; }
+nohub_hint() { echo "this folder is not in a hub: at a terminal, ade asks whether to make a hub for it" >&2; }
+# nohub_plain <folder> [args]: the person's Claude Code there, as a normal session: no hub, no HUB, no --remote-control
+nohub_plain() {
+  local d="$1"; shift
+  command -v claude > /dev/null 2>&1 || die 2 "Claude Code (claude) is not installed; to install it: ade setup --tools"
+  cd "$d" || die 1 "cannot enter $d"
+  unset HUB; exec claude "$@"
+}
+# nohub_link <hub> <repo>: A21's project_one (no ade init offered) and project_memory; the folder in P_NAME
+nohub_link() {
+  local rc
+  while :; do
+    project_one "$1" "$2" "" 0 0; rc=$?
+    case "$rc" in 0) break ;; 2) die 1 "$(plain "$P_ERR")" ;; esac
+    failed project "$P_ERR" "$P_DETAILS"; [ "$CHOICE" = retry ] || die 1 "stopped; to come back, run ${ASK_AGAIN:-the same command again}"
+  done
+  project_memory "$1" "$P_REPO"
+}
+# nohub_new_hub <repo>: the guide's steps not done yet, then a new hub in ~/hubs (hub_new) for this project; its path
+# in NOHUB_HUB (the default hub now)
+nohub_new_hub() {
+  local p name client owner
+  p="$(proj_name "${1##*/}")"; [ -n "$p" ] || p=project
+  command -v claude > /dev/null 2>&1 || guide_install_claude
+  claude_signed_in || guide_run claude-sign-in
+  github_ready || exit $?
+  guide_git_identity
+  while :; do
+    ask_text "Hub name" "$p-hub"
+    if ! matches "$ANSWER" '^[a-z0-9][a-z0-9-]{0,63}$'; then ask_say "lower-case letters, digits and - only, at most 64; type it again"
+    elif [ -e "$HOME/hubs/$ANSWER" ] && [ ! -f "$HOME/hubs/$ANSWER/.git/ade-hub-new" ]; then ask_say "$(tilde "$HOME/hubs/$ANSWER") is taken; type another name"
+    else name="$ANSWER"; break; fi
+  done
+  ask_text "Who this hub works for (a client or your team; shown in the hub)" "$p"; client="$ANSWER"
+  owner="$(git config --get user.name 2> /dev/null)" || owner=""
+  ask_text "Owner (your name, as it should appear in the hub)" "${owner:-${GIT_AUTHOR_NAME:-}}"; owner="$ANSWER"
+  ( GUIDE_ON=1; hub_new "$name" --client "$client" --owner "$owner" ) || exit $?
+  NOHUB_HUB="$(default_hub)"; is_hub "$NOHUB_HUB" || die 1 "the hub $name was not made; run ${ASK_AGAIN:-the same command again}"
+  [ -n "$(conf_get "$NOHUB_HUB" HUB_ROOT_PROVIDER)" ] || { setup_top "$NOHUB_HUB"; setup_focus "$NOHUB_HUB"; }
+}
+# nohub_load <home|claude|work|add> <folder> <given 0|1> [-- args]: before find_hub, for bare ade, ade claude
+# [<folder>|.], ade work (no folder) and ade project add <folder>. Returns 1 when the folder is none of its business (a
+# hub, in a hub, a hub found and no folder given, ...): the caller goes on as before. Off a terminal or in an agent
+# session it asks nothing: with no hub, today's no-hub lines and exit 2 (home: returns 2), plus one hint line.
+# Otherwise it opens the project where it is linked, or asks: plain, add (to the default hub) or hub (a new one).
+nohub_load() {
+  local cmd="$1" dir="$2" given="$3" hub="" err repo hits=() h x pick def rows=() ASK_AGAIN; shift 3
+  [ "${1:-}" != -- ] || shift
+  if hub="$(find_hub 2> /dev/null)"; then [ "$given" = 1 ] || return 1
+  else err="$(find_hub 2>&1 > /dev/null)"; case "$err" in *"no hub found"*) hub="" ;; *) return 1 ;; esac; fi
+  dir="$(phys "$dir")"; [ -n "$dir" ] || return 1
+  (cd "$dir" && pwd_hub) > /dev/null && return 1   # a hub, or a folder in one
+  repo="$(git -C "$dir" rev-parse --show-toplevel 2> /dev/null)" && repo="$(phys "$repo")" || repo=""
+  [ -n "$repo" ] || [ "$cmd" = claude ] || return 1   # not a repo: only ade claude offers the plain session
+  case "$cmd" in home) ASK_AGAIN="ade" ;; add) ASK_AGAIN="ade project add $(tilde "$dir")" ;;
+    *) ASK_AGAIN="ade $cmd"; [ "$given" = 0 ] || ASK_AGAIN="$ASK_AGAIN $(tilde "$dir")" ;; esac
+  if [ -n "$repo" ]; then   # already linked in a hub ade knows: no question
+    while IFS= read -r h; do x="$(proj_of_repo "$h" "$repo")"; [ -z "$x" ] || hits+=("$h|$x"); done < <(known_hubs)
+    if [ "${#hits[@]}" -gt 0 ]; then
+      def="$(default_hub)"; [ -z "$def" ] || def="$(phys "$def")"; pick="${hits[0]}"
+      for x in "${hits[@]}"; do [ "${x%%|*}" != "$def" ] || pick="$x"; done
+      if [ "${#hits[@]}" -gt 1 ]; then printf '%s is in %d hubs:' "$(plain "$(tilde "$repo")")" "${#hits[@]}"
+        for x in "${hits[@]}"; do printf ' %s (%s)' "$(hub_label "${x%%|*}")" "${x#*|}"; done; echo; fi
+      if [ "$cmd" = add ]; then echo "$(plain "$(tilde "$repo")") is ${pick#*|} in the hub $(hub_label "${pick%%|*}") already; left as it is"; exit 0; fi
+      echo "$(plain "$(tilde "$repo")") is ${pick#*|} in the hub $(hub_label "${pick%%|*}"); opening it there"
+      ADE_HUB="${pick%%|*}" exec "$(ade_self)" work "${pick#*|}"
+    fi
+  fi
+  if ! { [ -t 0 ] && [ -t 1 ] && ! agent_context; } 2> /dev/null; then
+    [ "$cmd" != home ] || return 2
+    if [ -z "$hub" ]; then echo "ade: $(no_hub_msg)" >&2; nohub_hint; exit 2; fi
+    nohub_hint; return 1
+  fi
+  if [ -z "$repo" ]; then
+    echo "$(plain "$(tilde "$dir")") is not in a hub, and not a git repo (a hub's projects are git repos)."
+    ask_yn "Open a plain session here?" y || { echo "nothing started"; exit 0; }
+    nohub_plain "$dir" "$@"
+  fi
+  if [ "$cmd" != add ] && nohub_plain_has "$repo"; then
+    echo "plain session (remembered in ~/.config/ade/plain; delete the line to be asked again)"; nohub_plain "$repo" "$@"; fi
+  rows=("plain|open Claude Code here, as a normal session (no hub)")
+  def="$(default_hub)"
+  if [ -n "$def" ] && is_hub "$def"; then rows+=("add|add it to your hub $(hub_label "$def") as a project"); else def=""; fi
+  rows+=("hub|make a new hub for it (in ~/hubs) and add this folder as its project")
+  echo "$(plain "$(tilde "$repo")") is not in a hub."
+  ask_choice "Load it how?" plain "${rows[@]}"
+  case "$CHOICE" in
+    plain) nohub_plain_add "$repo"; nohub_plain "$repo" "$@" ;;
+    add) h="$def" ;;
+    hub) nohub_new_hub "$repo"; h="$NOHUB_HUB"; [ "$cmd" != add ] || return 0 ;;   # project add goes on: the add is its last step
+  esac
+  nohub_link "$h" "$repo"
+  [ "$cmd" != home ] || ADE_HUB="$h" exec "$(ade_self)"
+  ADE_HUB="$h" exec "$(ade_self)" work "projects/$P_NAME"
 }
 project_list() {
   local hub d n co br up st sess=""
@@ -8322,7 +8714,7 @@ def chromium():
 if op == "chromium":
     c = chromium(); print(c or ""); sys.exit(0 if c else 1)
 NO_CHROMIUM = ("Playwright's Chromium is not installed, so there is no browser to take this shot with; get it with: "
-               "npx -y @playwright/mcp install-browser chromium (on a server, the hub's bin/server install does it)")
+               "ade setup --tools (on a server, the hub's bin/server install does it)")
 
 class Timeout(Exception): pass
 class Closed(Timeout): pass   # Chromium closed its end of the pipe
@@ -8862,7 +9254,7 @@ cmd_version() {
 }
 
 file_urls_ok && echo "ade: test mode (ADE_TEST_SUITE and ADE_TEST_ALLOW_FILE_URLS): file:// URLs are allowed; for the test suite only" >&2
-bun_path
+bun_path; node_path
 style_init   # story U10: plain, mono or color, decided once
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 # A29: help before any other check runs (no hub lookup, git check or update check), and an unknown command in one line
