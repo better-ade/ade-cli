@@ -23,6 +23,7 @@ fresh() {
   unset ADE_EDITOR ADE_VIEWER TERMINAL_EMULATOR ADE_UI_MOUSE ADE_UI_ARROWS   # never the host's editor or IDE terminal (U1)
   export ADE_UI=off   # ade work and ade claude never reach a real tmux server from a test (test_ui.sh turns tabs on, with its fake)
   export ADE_STYLE=plain   # story U10: today's plain output in every pty test and golden (test_style.sh unsets it)
+  export ADE_PREFIX="$T/Applications" ADE_TERMINAL_DIR="$T/terminal"   # A46: never the host's Better Terminal
   export HOME="$T/home"; mkdir -p "$HOME"
   export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 }
@@ -163,4 +164,34 @@ STUB
   printf '#!/bin/bash\ncase "${1:-}" in ""|-s) echo "${FAKE_OS:-Darwin}" ;; -m) echo "${FAKE_CPU:-arm64}" ;; *) exec "%s" "$@" ;; esac\n' "$(command -v uname)" > "$F/uname"
   printf '#!/bin/bash\n[ "$*" = "-n sysctl.proc_translated" ] && [ "${FAKE_OS:-Darwin}" = Darwin ] && { echo "${FAKE_ROSETTA:-0}"; exit 0; }\nexit 1\n' > "$F/sysctl"
   chmod +x "$F/curl" "$F/uname" "$F/sysctl"
+}
+# term_fakes <bin folder> [version]: a fake Better Terminal release (A46) of that version (default 0.28.0): its
+# SHA256SUMS (the asset names carry the version) under $T/gh and the tag's docs/install.sh under $T/termraw. The fake
+# install.sh logs "install.sh <args> tag=v<version> prefix=<ADE_PREFIX>" to $TERM_LOG, then puts that version's app in
+# $ADE_PREFIX (TERM_FAIL=1: it removes the app, leaves half a copy and fails, as a failed copy would). A uname in the
+# folder says Darwin (FAKE_OS). Never the network.
+term_fakes() {
+  local b="$1" v="${2:-0.28.0}" r="$T/gh/better-ade/ade-terminal/releases/latest/download"
+  export ADE_TEST_ALLOW_FILE_URLS=1 ADE_RELEASES_BASE="file://$T/gh" ADE_TERMINAL_RAW="file://$T/termraw" TERM_LOG="$T/term.log"
+  mkdir -p "$b" "$r" "$T/termraw/v$v/docs" "$ADE_PREFIX"; : > "$TERM_LOG"
+  printf '%064d  Better.Terminal_%s_aarch64.dmg\n%064d  Better.Terminal_%s_x64.dmg\n%064d  Better.Terminal_%s_amd64.AppImage\n%064d  Better.Terminal_%s_amd64.deb\n' \
+    0 "$v" 0 "$v" 0 "$v" 0 "$v" > "$r/SHA256SUMS"
+  cat > "$T/termraw/v$v/docs/install.sh" <<STUB
+#!/usr/bin/env bash
+echo "install.sh \$* tag=v$v prefix=\${ADE_PREFIX:-}" >> "\$TERM_LOG"
+app="\${ADE_PREFIX:?}/Better Terminal.app"
+if [ "\${TERM_FAIL:-0}" = 1 ]; then rm -rf "\$app"; mkdir -p "\$app/Contents"; echo "checksum mismatch: refusing to install" >&2; exit 1; fi
+rm -rf "\$app"; mkdir -p "\$app/Contents/MacOS"
+python3 -c 'import plistlib, sys; plistlib.dump({"CFBundleShortVersionString": sys.argv[2]}, open(sys.argv[1], "wb"))' "\$app/Contents/Info.plist" "$v"
+echo "installed to \$app"
+STUB
+  printf '#!/bin/bash\ncase "${1:-}" in ""|-s) echo "${FAKE_OS:-Darwin}" ;; -m) echo "${FAKE_CPU:-arm64}" ;; *) exec "%s" "$@" ;; esac\n' "$(command -v uname)" > "$b/uname"
+  chmod +x "$b/uname"
+}
+term_app() {   # <version>: Better Terminal.app of that version in $ADE_PREFIX
+  mkdir -p "$ADE_PREFIX/Better Terminal.app/Contents/MacOS"
+  python3 -c 'import plistlib, sys; plistlib.dump({"CFBundleShortVersionString": sys.argv[2]}, open(sys.argv[1], "wb"))' "$ADE_PREFIX/Better Terminal.app/Contents/Info.plist" "$1"
+}
+term_ver() {   # the version of the app at [path] (default: $ADE_PREFIX's), or nothing
+  python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleShortVersionString"])' "${1:-$ADE_PREFIX/Better Terminal.app}/Contents/Info.plist" 2> /dev/null
 }

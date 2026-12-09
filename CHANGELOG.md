@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+- `ade update` updates Better Terminal (A46): when the app is installed and a newer release is out, at a terminal it
+  runs that release tag's own `install.sh --version vX.Y.Z` (which checks the download against the release's
+  SHA256SUMS), keeps the previous app as `Better Terminal.old.app` and puts it back when the install fails. A running
+  app is never quit: the summary says to restart it. `--check` names the version; an agent session is told to run it
+  at a terminal; not installed, it is listed as skipped. The daily release check names a new Better Terminal once.
+  ade-terminal publishes no `release.json`, so its version is read from the release's SHA256SUMS.
+- `ade install [--check]` (A47): everything ADE needs on this computer. It first lists the required tools, Claude
+  Code, Better Terminal and ade, each with its version and the newest, and changes nothing; then asks once
+  ("Install these now? [y/N]") and installs each part with its existing installer. A part that fails is reported
+  and the rest go on; the summary says installed, already current, failed or skipped for each. It never installs a
+  skill or plugin, and ends by naming `ade setup`. Refused in an agent session or without a terminal.
+
 ## 0.2.22
 - `ade claude` goes on where it stopped (A52): at the hub root it resumes the main session's last conversation
   (`.local/root-session`) instead of starting a blank one. `ade claude --new` starts a new one.
