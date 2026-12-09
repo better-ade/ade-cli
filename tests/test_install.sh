@@ -10,7 +10,7 @@ farm() {   # $T/sys: the system's commands without the ones faked or missing her
   python3 - "$T/sys" "$(command -v python3)" "$(command -v git)" <<'PY'
 import os, sys
 d = sys.argv[1]; os.makedirs(d, exist_ok=True)
-skip = set("bun gitleaks claude gh brew apt-get apt sudo uname tmux pgrep open xdg-open dpkg-query".split())
+skip = set("bun node npx gitleaks claude gh brew apt-get apt sudo uname tmux pgrep open xdg-open dpkg-query".split())
 for name, target in (("python3", sys.argv[2]), ("git", sys.argv[3])):
     os.symlink(target, os.path.join(d, name))
 for src in ("/usr/bin", "/bin", "/usr/sbin", "/sbin"):
@@ -22,13 +22,14 @@ for src in ("/usr/bin", "/bin", "/usr/sbin", "/sbin"):
             os.symlink(os.path.join(src, n), p)
 PY
 }
-# the world: macOS with Homebrew; git, python3, curl and bun are there; tmux, gh and gitleaks, Claude Code and Better
-# Terminal are not. The fake brew puts each package it installs in $F (BREW_FAIL=1: it fails); Claude Code's
+# the world: macOS with Homebrew; git, python3, curl, bun, node and the agents' browser are there; tmux, gh and
+# gitleaks, Claude Code and Better Terminal are not. The fake brew puts each package it installs in $F (BREW_FAIL=1: it fails); Claude Code's
 # installer puts claude in ~/.local/bin; every call is logged in $CALLS
 world() {
   fresh; F="$T/fakebin"; mkdir -p "$F" "$T/cwd"; farm
   export CALLS="$T/calls"; : > "$CALLS"; unset TERM_FAIL BREW_FAIL CLAUDECODE ADE_RUN ADE_CLI_BASE INSTALL_YES
   term_fakes "$F"
+  browser_fakes   # A53: node, npx and the agents' browser are already there; ade install leaves them be
   printf '#!/bin/bash\necho "brew $*" >> "$CALLS"\n[ "${BREW_FAIL:-0}" = 1 ] && { echo "Error: no bottle" >&2; exit 1; }\n[ "$1" = install ] && shift && for p in "$@"; do printf "#!/bin/bash\\nexit 0\\n" > "%s/$p"; chmod +x "%s/$p"; done\nexit 0\n' "$F" "$F" > "$F/brew"
   printf '#!/bin/bash\nexit 1\n' > "$F/pgrep"; printf '#!/bin/bash\nexit 0\n' > "$F/bun"
   cat > "$T/claude-install.sh" <<'STUB'
