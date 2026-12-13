@@ -119,6 +119,19 @@ install_one_yes() {   # AC2: one yes installs all three; no yes installs nothing
   assert_contains "$T/out" "Install tmux gh gitleaks now?" "an inherited INSTALL_YES: ade setup --tools still asks"
   assert_not_contains "$CALLS" "brew install" "an inherited INSTALL_YES: no answer, nothing installed"
 }
+install_chromium_one_yes() {   # AC2 with A53: the agents' browser missing; the one yes installs it, no second question
+  world; rm -rf "$PLAYWRIGHT_BROWSERS_PATH"
+  printf '#!/bin/bash\necho "npx $*" >> "$CALLS"; c="$PLAYWRIGHT_BROWSERS_PATH/chromium-1/chrome-linux"; mkdir -p "$c"; printf "#!/bin/bash\\n" > "$c/chrome"; chmod +x "$c/chrome"\n' > "$F/npx"
+  A install --check; assert_contains "$T/out" "to install: tmux gh gitleaks chromium" "--check names Chromium"
+  talk "y\n" install; assert_eq "$?" 0 "install exit"
+  assert_eq "$(grep -c '\[y/N\]' "$T/out")" 1 "asked once"; assert_not_contains "$T/out" "Install Chromium" "and not again for Chromium"
+  assert_contains "$CALLS" "npx -y @playwright/mcp@" "the pinned Playwright MCP ran"; assert_contains "$CALLS" "install-browser chromium" "for Chromium"
+  [ -x "$PLAYWRIGHT_BROWSERS_PATH/chromium-1/chrome-linux/chrome" ] || fail "Chromium installed"
+  assert_contains "$T/out" "chromium: installed" "said"; part tools "installed"
+  world; rm -rf "$PLAYWRIGHT_BROWSERS_PATH"; INSTALL_YES=1 talk "n\nn\n" setup --tools required
+  assert_contains "$T/out" "Install Chromium for the agents' browser" "an inherited INSTALL_YES: ade setup --tools still asks for Chromium"
+  assert_not_contains "$CALLS" "npx " "an inherited INSTALL_YES: no answer, no Chromium"
+}
 install_current_is_noop() {   # AC3
   everything; talk "y\n" install; assert_eq "$?" 0 "exit"; assert_contains "$T/out" "everything is installed" "says so"
   assert_not_contains "$T/out" "[y/N]" "asks no question"; assert_not_contains "$CALLS" "brew" "no brew"
@@ -151,6 +164,6 @@ install_no_skills() {   # AC6: never a plugin or a skill (rule M3); the last lin
   assert_eq "$(sed -n '/^cmd_install()/,/^}/p' "$ADE" | grep -cE 'plugin|skills_|skill_')" 0 "cmd_install calls no skill or plugin code"
 }
 
-ALL="install_check_changes_nothing install_one_yes install_current_is_noop install_part_failure_isolated install_agent_refused install_no_skills"
+ALL="install_check_changes_nothing install_one_yes install_chromium_one_yes install_current_is_noop install_part_failure_isolated install_agent_refused install_no_skills"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok

@@ -5184,7 +5184,7 @@ chromium_install() {   # 1 = not installed
   node_ok || { echo "chromium: needs node $NODE_MIN or newer (with npx) first; found $(node_found); then ade setup --tools"; return 1; }
   if agent_context; then echo "ade installs nothing from an agent session; run it yourself at a terminal: $cmd"; return 1; fi
   { [ -t 0 ] && : < /dev/tty; } 2> /dev/null || { echo "to install Chromium, run at a terminal: $cmd (or ade setup --tools)"; return 1; }
-  tty_confirm "Install Chromium for the agents' browser (about 150 MB)? This runs: $cmd" || { echo "nothing installed (later: ade setup --tools)"; return 1; }
+  [ "${INSTALL_YES:-}" = 1 ] || tty_confirm "Install Chromium for the agents' browser (about 150 MB)? This runs: $cmd" || { echo "nothing installed (later: ade setup --tools)"; return 1; }
   # cmd: ade's own words (the pinned package above), split on purpose. From $HOME, never the folder ade was started in:
   # npm reads that folder's .npmrc (registry=) and node_modules; not a temp folder either (npm looks upward into /tmp).
   # A relative PLAYWRIGHT_BROWSERS_PATH still means the start folder.
@@ -5269,7 +5269,7 @@ node_install() {
   echo "checks its pinned sha256 and puts it in ~/.local/node. apt is not used, and no script is run."
   # shellcheck disable=SC2088
   { [ ! -e "$HOME/.local/node" ] && [ ! -L "$HOME/.local/node" ]; } || echo "The node now in ~/.local/node is replaced, with any npm -g packages in it."
-  tty_confirm "Install node now?" || { echo "nothing installed (later: ade setup --tools)"; return 1; }
+  [ "${INSTALL_YES:-}" = 1 ] || tty_confirm "Install node now?" || { echo "nothing installed (later: ade setup --tools)"; return 1; }
   echo "downloading node $NODE_VERSION from nodejs.org"
   tmp="$(mk_tmp)" || { echo "node: ade could not make a temp folder for the download; nothing installed"; return 1; }
   if ! bun_get "$NODE_DIST/v$NODE_VERSION/$tar" "$tmp/node.tar.gz"; then
