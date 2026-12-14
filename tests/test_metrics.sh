@@ -7,7 +7,7 @@
 
 PATH0="$PATH"; PY="$(command -v python3)"   # the real ones, before any fake
 utc_day() { python3 -c 'import datetime, sys; print(datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(days=int(sys.argv[1])))' "$1"; }
-mode() { stat -f %Lp "$1" 2> /dev/null || stat -c %a "$1"; }
+mode() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }   # GNU first: there, stat -f is the file system's status
 mfix() {   # fresh, the fakes, and the days: D0 today (UTC), D1 yesterday (the last complete day), D2 the day before ...
   fresh; unset ADE_METRICS; F="$T/fakebin"; mkdir -p "$F"; export FT="$T"; : > "$T/curl.log"; : > "$T/sent"; : > "$T/py.log"
   C="$HOME/.config/ade/metrics"; S="$HOME/.config/ade/metrics-sent"

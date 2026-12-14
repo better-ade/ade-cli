@@ -161,6 +161,10 @@ The reviewer ran 13 mutations, each on a scratch copy of f28d715 with its test f
 
 Two unmutated baselines passed, one of them on Python 3.9.6.
 
+**After the gate, on Linux:** that gate ran on a Mac. CI's Ubuntu jobs were red on 009e95f: test_metrics.sh's own `mode`
+helper asked `stat -f` first, which is the file system's status in GNU stat. The helper now asks `stat -c` first, as
+test_orchestrator.sh does. `ade` itself did not change. main (0.2.23) is merged in; the gate runs again with A57b's address.
+
 Minor follow-ups (not blocking):
 - **A `metrics-sent` in the future is kept.** Examples: a clock running ahead at the yes, or a hand-written `2026-99-99`. Nothing is sent until that day. A shaped non-date (like `2026-99-99`) is never repaired: the reader exits 2 every day. This is privacy-safe; it only loses counts.
 - **The README's `os` line** does not say that other OSes, and copies with no X.Y.Z version, send nothing. The contract says so.
