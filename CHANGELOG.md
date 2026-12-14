@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.23
 - `ade update` updates Better Terminal (A46): when the app is installed and a newer release is out, at a terminal it
   runs that release tag's own `install.sh --version vX.Y.Z` (which checks the download against the release's
   SHA256SUMS), keeps the previous app as `Better Terminal.old.app` and puts it back when the install fails. A running
@@ -11,7 +11,10 @@
   Code, Better Terminal and ade, each with its version and the newest, and changes nothing; then asks once
   ("Install these now? [y/N]") and installs each part with its existing installer. A part that fails is reported
   and the rest go on; the summary says installed, already current, failed or skipped for each. It never installs a
-  skill or plugin, and ends by naming `ade setup`. Refused in an agent session or without a terminal.
+  skill or plugin, and ends by naming `ade setup`. Refused in an agent session or without a terminal. On Linux the
+  one yes also covers node and the agents' browser (Chromium).
+- No to GitHub means no (A59): ade asks `Sign in to GitHub now?` first, and a no skips the sign-in and says how to come
+  back. On an ADE Computer gh asks no questions of its own, and Ctrl-C ends in one line, not a Python traceback.
 
 ## 0.2.22
 - `ade claude` goes on where it stopped (A52): at the hub root it resumes the main session's last conversation
