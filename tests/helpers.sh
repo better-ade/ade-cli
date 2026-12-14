@@ -195,3 +195,59 @@ term_app() {   # <version>: Better Terminal.app of that version in $ADE_PREFIX
 term_ver() {   # the version of the app at [path] (default: $ADE_PREFIX's), or nothing
   python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleShortVersionString"])' "${1:-$ADE_PREFIX/Better Terminal.app}/Contents/Info.plist" 2> /dev/null
 }
+
+# drive <out> <step>... -- <command...>: the command on a pseudo-terminal (its controlling terminal, stdin, stdout and
+# stderr). Steps: w:<text> waits (up to 10s) until the text has shown after the last wait, k:<keys> types them (\x1b[B is
+# the down arrow) and s:<seconds> waits. What it showed goes to <out>; exits with its code.
+drive() {
+  python3 - "$@" <<'PY'
+import fcntl, os, pty, select, signal, struct, sys, termios, time
+a = sys.argv[1:]; outp = a.pop(0); steps = []
+while a[0] != "--": steps.append(a.pop(0))
+cmd = a[1:]
+pid, fd = pty.fork()
+if pid == 0:
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", int(os.environ.get("PTY_ROWS", "24")), int(os.environ.get("PTY_COLS", "100")), 0, 0))
+    os.execvp(cmd[0], cmd)
+buf = b""; st = None; mark = 0
+def pump(t):
+    global buf
+    r, _, _ = select.select([fd], [], [], t)
+    if not r: return True
+    try: b = os.read(fd, 65536)
+    except OSError: b = b""
+    buf += b
+    return bool(b)
+for s in steps:
+    k, v = s[0], s[2:]
+    if k == "w":
+        end = time.time() + 10; w = v.encode()
+        while w not in buf[mark:] and time.time() < end:
+            if not pump(0.05): break
+        i = buf.find(w, mark)
+        if i < 0: sys.stderr.write("drive: never showed: %s\n" % v)
+        else: mark = i + len(w)
+    elif k == "k":
+        end = time.time() + 0.15
+        while time.time() < end: pump(0.02)
+        os.write(fd, v.encode().decode("unicode_escape").encode("latin-1"))
+    elif k == "s":
+        end = time.time() + float(v)
+        while time.time() < end: pump(0.05)
+end = time.time() + 20
+while time.time() < end:
+    if not pump(0.05): break
+    if st is None:
+        p, s = os.waitpid(pid, os.WNOHANG)
+        if p: st = s; end = min(end, time.time() + 0.5)
+if st is None:
+    try: os.kill(pid, signal.SIGKILL)
+    except OSError: pass
+    _, st = os.waitpid(pid, 0)
+open(outp, "wb").write(buf)
+sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st))
+PY
+}
+strip() { python3 -c 'import re, sys; sys.stdout.write(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", sys.stdin.read()).replace("\r", ""))' < "$1"; }
+# the terminal's settings (all of them, but PENDIN: macOS sets it whenever line mode comes back, until the next read)
+TTY_STATE="python3 -c 'import termios; a = termios.tcgetattr(0); a[3] &= ~getattr(termios, \"PENDIN\", 0); print(a)'"

@@ -60,6 +60,24 @@ piped() { (cd "$T/cwd" && env PATH="$F:$T/sys" bash -s -- "$T/prefix" < "$REPO/i
 tty() { (cd "$T/cwd" && pty_run "$1" env PATH="$F:$T/sys" bash -c 'bash -s -- "$1" < "$2"' _ "$T/prefix" "$REPO/install.sh") > "$T/out" 2>&1; }
 installed() { [ -x "$T/prefix/bin/ade" ] && [ "$(PATH="$F:$T/sys" "$T/prefix/bin/ade" version 2> /dev/null)" = "ade 1.2.3" ]; }
 
+install_opens_wizard() {   # A60 AC9: with room at the terminal, the one line goes on to the new ade's wizard; an older ade has none
+  world; cp "$T/wget.later" "$F/wget"; ln -s "$PY" "$F/python3"; local v run
+  run=(env -u NO_COLOR -u ADE_STYLE -u CI PATH="$F:$T/sys" TERM=xterm-256color LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 bash -c 'cd "$3" && bash -s -- "$1" < "$2"' _ "$T/prefix" "$REPO/install.sh" "$T/cwd")
+  drive "$T/out" w:"Enter: start" k:q -- "${run[@]}" || { cat "$T/out"; fail "install.sh ends well when the person stops the wizard"; }
+  installed || { cat "$T/out"; fail "ade 1.2.3 is installed"; }
+  strip "$T/out" > "$T/plain"; grep -qE "^ ADE set-up +Welcome *$" "$T/plain" || { cat "$T/plain"; fail "the wizard's first screen"; }
+  assert_contains "$T/plain" "to come back, run ade setup" "how to come back"
+  piped || fail "piped"; ! grep -q "ADE set-up" "$T/out" || fail "no wizard without a terminal"
+  grep -q 'setup --install' "$T/prefix/bin/ade" || fail "install.sh looks for this text in the ade it installed"
+  # an older release (ADE_CLI_REF) has no wizard: its tools check, as before
+  local old="$T/raw/v1.2.3/ade" d="$T/gh/better-ade/ade-cli/releases/download/v1.2.3" sha
+  printf '%s\n' '#!/bin/bash' 'ADE_VERSION=""' 'case "$*" in version) echo "ade $ADE_VERSION" ;; "setup --tools required") echo "old ade: the tools" ;; *) echo "old ade: unknown: $*"; exit 2 ;; esac' > "$old"
+  sha="$( (shasum -a 256 "$old" 2> /dev/null || sha256sum "$old") | cut -d' ' -f1)"
+  printf '{"component": "ade-cli", "version": "1.2.3", "files": [{"name": "ade", "sha256": "%s"}]}\n' "$sha" > "$d/release.json"
+  drive "$T/out" -- "${run[@]}" || { cat "$T/out"; fail "an older ade installs"; }
+  assert_contains "$T/out" "old ade: the tools" "its tools check runs"; assert_not_contains "$T/out" "unknown" "and nothing it does not know"
+}
+
 install_with_wget() {   # AC1: Ubuntu Desktop: wget and python3, no curl
   world; cp "$T/wget.later" "$F/wget"; ln -s "$PY" "$F/python3"
   piped || { cat "$T/out"; fail "the one line with wget only"; }
@@ -146,6 +164,6 @@ readme_lists_ubuntu() {   # AC7: what Ubuntu needs, and the wget line
   printf '%s\n' "$inst" | grep -q "^curl -fsSL .* | bash$" || fail "the curl line stays"
 }
 
-ALL="install_with_wget install_names_missing_first install_apt_after_yes curl_is_required apt_update_then_install readme_lists_ubuntu"
+ALL="install_opens_wizard install_with_wget install_names_missing_first install_apt_after_yes curl_is_required apt_update_then_install readme_lists_ubuntu"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok

@@ -989,11 +989,11 @@ cmd_home() {
   local hub err nh=0
   nohub_load home "$PWD" 0 || nh=$?   # A49: a repo in no hub asks how to load it (2: off a terminal, a hint below)
   if ! hub="$(find_hub 2> /dev/null)"; then
-    err="$(find_hub 2>&1 > /dev/null)"; printf '%s' "$err" | grep -q "no hub found" || echo "$err" >&2
-    guide_header; guide_list   # no hub yet: the guide's steps (A18); at a terminal, the offer to start it
+    err="$(find_hub 2>&1 > /dev/null)"; printf '%s' "$err" | grep -q "no hub found" || { echo "$err" >&2; ADE_WIZARD=off; }   # A60: an error stays in sight
+    guide_welcome   # no hub yet: the guide's steps (A18); at a terminal, the offer to start it
     [ "$nh" != 2 ] || nohub_hint
     if agent_context; then echo "A person runs ade setup at a terminal to set up; an agent cannot answer for you."; return 0; fi
-    if [ -t 0 ] && [ -t 1 ]; then ASK_AGAIN="ade setup"
+    if [ -t 0 ] && [ -t 1 ]; then ASK_AGAIN="ade setup"; [ "$WIZ" != 1 ] || echo
       ask_yn "Set up now?" y && { guide 1; exit $?; }
       echo "Later: run ade setup; it picks up where you are."; return 0
     fi
@@ -1004,7 +1004,7 @@ cmd_home() {
   # left gets the step list and its offer. Everywhere else: the summary (ade home), as before.
   if [ "${ADE_UI:-}" != off ] && [ -t 0 ] && [ -t 1 ] && ! agent_context && ! in_app; then
     if in_ui; then home_summary "$hub" bare; echo "You are in the tab view already; its keys: prefix ?"; return 0; fi
-    if ! home_ready "$hub"; then guide_header; guide_list; ASK_AGAIN="ade setup"
+    if ! home_ready "$hub"; then guide_welcome; ASK_AGAIN="ade setup"; [ "$WIZ" != 1 ] || echo
       ask_yn "Set up now?" y && { guide 1; exit $?; }
       echo "Later: run ade setup; it picks up where you are."; return 0; fi
     if command -v tmux > /dev/null 2>&1 && (sq "$hub"; sq "$(ade_self)") > /dev/null 2>&1; then conn_gate "$hub"; cmd_ui; exit $?; fi
@@ -2112,8 +2112,66 @@ guide_header() {
 }
 guide_list() {
   local id n=0 st mark
-  for id in $GUIDE_STEPS; do n=$((n + 1)); if st="$(guide_state "$id")"; then mark=x; else mark=" "; fi
+  for id in $GUIDE_STEPS; do n=$((n + 1)); if st="$(guide_state "$id")"; then mark=x; wiz_done "$id"; else mark=" "; fi
     printf '  [%s] %d. %-22s %s\n' "$mark" "$n" "$(guide_title "$id")" "$st" | cut -c1-80; done
+}
+# The set-up wizard (story A60; contract: .ade/context/prompts.md): at a terminal in colour with room for it, the guide
+# is one screen per step, in the look of a server installer: a title bar, the steps with where you are, the step, then
+# Enter for the next. WIZ=1 while it is on; anywhere else (a pipe, NO_COLOR, a small window, ADE_WIZARD=off, an agent
+# session) the guide is the running text it always was. A new screen scrolls the last one up, so nothing is lost.
+WIZ=0; WIZ_DONE=""; WIZ_ROWS=0; WIZ_COLS=0; WIZ_PATH=""; WIZ_HINT=""; WIZ_INSTALL=0
+wiz_size() {   # WIZ_ROWS and WIZ_COLS from the terminal; 1 when it does not say
+  local z; z="$(stty size 2> /dev/null)"; matches "$z" '^[0-9]{1,4} [0-9]{1,4}$' || return 1
+  WIZ_ROWS="${z% *}"; WIZ_COLS="${z#* }"
+}
+wiz_can() { [ "$STYLE" = color ] && [ "${ADE_WIZARD:-}" != off ] && [ -t 0 ] && [ -t 1 ] && wiz_size && [ "$WIZ_ROWS" -ge 18 ] && [ "$WIZ_COLS" -ge 80 ]; }
+wiz_stopped() { echo; echo "ade: stopped; to come back, run ade setup" >&2; exit 130; }   # Ctrl-C, after an install
+wiz_done() { case " $WIZ_DONE " in *" $1 "*) ;; *) WIZ_DONE="$WIZ_DONE $1" ;; esac; }
+wiz_short() { case "$1" in claude-code) echo Claude ;; claude-sign-in) echo "Sign in" ;; github) echo GitHub ;; hub) echo Hub ;; tools) echo Tools ;; project) echo Project ;; telegram) echo Telegram ;; esac; }
+wiz_rail() {   # <current step id>: every step in one line: done, the current one, to do
+  local id m out="" d=x c=">" t=-; [ "$STYLE_UTF" != 1 ] || { d="✓"; c="›"; t="·"; }
+  for id in $GUIDE_STEPS; do m="$(wiz_short "$id")"
+    if [ "$id" = "$1" ]; then m="$(st_paint name "$c $m")"
+    else case " $WIZ_DONE " in *" $id "*) m="$(st_paint ok "$d") $m" ;; *) m="$(st_paint dim "$t $m")" ;; esac; fi
+    out="$out${out:+  }$m"; done
+  printf ' %s\n' "$out"
+}
+wiz_page() {   # <right side of the bar> <current step id, or ""> <title, or "">: a new screen
+  local i=0 nl=""; wiz_size || true
+  while [ "$i" -lt "$WIZ_ROWS" ]; do nl="$nl$ASK_NL"; i=$((i + 1)); done
+  printf '%s\033[H\033[J\033[7m %-*s%s \033[0m\n' "$nl" "$((WIZ_COLS - 2 - ${#1}))" "ADE set-up" "$1"
+  [ -z "$2" ] || wiz_rail "$2"
+  [ -z "$3" ] || { echo; st_say head "$3"; echo; }
+}
+wiz_logo() {
+  local l; for l in '  ###   ####   #####' ' #   #  #   #  #' ' #####  #   #  ####' ' #   #  #   #  #' ' #   #  ####   #####'; do
+    [ "$STYLE_UTF" != 1 ] || l="${l//#/█}"; printf ' %s\n' "$(st_paint name "$l")"; done
+}
+wiz_next() {   # <what Enter does>: the end of a screen; waits for Enter (typed-ahead keys do not count)
+  local KEY=""; [ "$WIZ" = 1 ] || return 0
+  ask_raw_on || return 0
+  ask_stty min 0 time 0 2> /dev/null; ask_dd 4096 > /dev/null; ask_stty min 1 time 0 2> /dev/null
+  echo; st_paint dim "Enter: $1   Ctrl-C: stop (ade setup comes back here)"
+  while :; do ask_key
+    case "$KEY" in enter|space) break ;; int) ask_int ;; esc|eof|q|Q) ask_raw_off; echo; ask_stop; return 1 ;; esac
+  done
+  ask_raw_off; echo
+}
+# guide_welcome: the guide's header and list; with room for the wizard (A60), on its first screen
+guide_welcome() {
+  if wiz_can; then WIZ=1; wiz_page Welcome "" ""; echo; [ "$WIZ_ROWS" -lt 20 ] || { wiz_logo; echo; }; fi
+  guide_header; guide_list
+}
+guide_step() {   # <n> <total> <step>: a step begins: its heading and what it is
+  if [ "$WIZ" = 1 ]; then wiz_page "Step $1 of $2" "$3" "$(guide_title "$3")"; else echo; st_say head "Step $1 of $2: $(guide_title "$3")"; fi
+  wiz_hint; guide_about "$3"; [ "$WIZ" != 1 ] || [ "$3" = github ] || echo   # github says what it is itself
+}
+wiz_hint() { [ -z "$WIZ_HINT" ] || { echo "$WIZ_HINT"; echo; WIZ_HINT=""; }; }   # here_hint, on the first screen after it, or it would scroll by
+wiz_tools_due() {   # a screen of their own only for tools ade needs or can install (yazi and glow are not in apt)
+  local t m=apt; ! on_macos || m=brew
+  # shellcheck disable=SC2086  # tool names, one word each
+  { [ -z "$(tools_missing $REQUIRED_TOOLS)" ] || return 0; for t in $(tools_missing $EXTRA_TOOLS); do [ -z "$(tool_pkg "$m" "$t")" ] || return 0; done; }
+  return 1
 }
 guide_about() {   # <step>: what it is and what it changes, before it runs
   case "$1" in
@@ -2221,7 +2279,7 @@ here_hint() {   # <hub>: off a terminal (or a folder with dotfiles in it), the o
 guide_here() {   # once, before the hub step: ask here or use (GUIDE_HERE), or the hint off a terminal
   local hub; [ "$GUIDE_HERE_ASKED" = 0 ] || return 0; GUIDE_HERE_ASKED=1
   hub="$(here_hub any)" || return 0
-  { [ -t 0 ] && [ -t 1 ] && ! dir_dotonly "$(pwd -P)"; } || { here_hint "$hub"; return 0; }
+  { [ -t 0 ] && [ -t 1 ] && ! dir_dotonly "$(pwd -P)"; } || { if [ "$WIZ" = 1 ]; then WIZ_HINT="$(here_hint "$hub")"; else here_hint "$hub"; fi; return 0; }
   ask_choice "This folder ($(tilde "$(pwd -P)")) is not a hub. Make it your new hub, or use $(hub_label "$hub") ($(hub_source "$hub"))?" here \
     "here|make this folder your new hub" "use|use $(hub_label "$hub") ($(tilde "$hub"))" || exit 1
   [ "$CHOICE" = here ] || return 0
@@ -2340,31 +2398,52 @@ guide() {   # [1: the list is already shown]: exit 0 at the end, 1 when a step s
   ASK_AGAIN="ade setup"; GUIDE_ON=1; total="$(echo $GUIDE_STEPS | wc -w | tr -d ' ')"
   here_resume   # A50: a half-made hub here is picked up; else, at a terminal, the list says this folder can be the hub
   if [ "$GUIDE_HERE_ASKED" = 0 ] && [ -t 0 ] && [ -t 1 ] && ! agent_context; then GUIDE_HERE_CAND="$(here_hub)" || GUIDE_HERE_CAND=""; fi
-  [ "${1:-0}" = 1 ] || { guide_header; guide_list; }
+  if [ "${1:-0}" = 1 ]; then :; elif agent_context; then guide_header; guide_list; else guide_welcome; wiz_next start; fi
   if agent_context; then hub="$(here_hub any)" && here_hint "$hub"
     die 2 "ade setup asks a person at a terminal; it refuses inside a Claude Code session (an agent cannot answer for you)"; fi
-  setup_tools_steps
+  if [ "$WIZ" = 1 ] && wiz_tools_due; then wiz_page "Before step 1" none "The tools ADE needs"; setup_tools_steps; wiz_next next
+  else setup_tools_steps; fi
   for id in $GUIDE_STEPS; do n=$((n + 1))
+    [ "$WIZ_INSTALL" != 1 ] || trap wiz_stopped INT   # a step may have taken it away
     if [ "$id" = tools ]; then   # offered in every run once the hub is there: what is connected, and the rest
       guide_hub > /dev/null || continue
       pre=1; [ "$STYLE" = plain ] || { guide_state tools > /dev/null || pre=0; }
-      echo; st_say head "Step $n of $total: $(guide_title "$id")"; guide_about "$id"; guide_run "$id"; guide_said "$id" "$pre"; continue
+      guide_step "$n" "$total" "$id"; guide_run "$id"; guide_said "$id" "$pre"; wiz_next next; continue
     fi
-    [ "$id" != hub ] || guide_here
-    st="$(guide_state "$id")" && continue
+    if [ "$id" = hub ]; then   # A60: its question on the step's own screen
+      [ "$WIZ" != 1 ] || [ "$GUIDE_HERE_ASKED" = 1 ] || [ -z "$GUIDE_HERE_CAND" ] || wiz_page "Step $n of $total" hub "$(guide_title hub)"
+      guide_here; [ "$GUIDE_HERE" != 1 ] || WIZ_DONE="$(printf '%s' "$WIZ_DONE" | sed 's/ project//; s/ tools//; s/ telegram//')"; fi   # those were the other hub's
+    st="$(guide_state "$id")" && { wiz_done "$id"; continue; }
     # an optional step: offered in a run that did a required step, and picked up again once it was started
     case " $GUIDE_OPTIONAL " in *" $id "*) [ "$did" = 1 ] || case "$st" in "not finished"*) ;; *) continue ;; esac ;; *) did=1 ;; esac
-    echo; st_say head "Step $n of $total: $(guide_title "$id")"; guide_about "$id"
-    guide_run "$id"; guide_said "$id" 0
+    guide_step "$n" "$total" "$id"; guide_run "$id"; guide_said "$id" 0
+    [ "$id" != hub ] || [ "$WIZ" != 1 ] || ! guide_state claude-sign-in > /dev/null || wiz_done claude-sign-in   # a key, given at the hub step
+    wiz_next next
   done
   n=0; for id in $GUIDE_STEPS; do n=$((n + 1)); case " $GUIDE_OPTIONAL " in *" $id "*) continue ;; esac
     guide_state "$id" > /dev/null || { left="$n ($(guide_title "$id"))"; break; }; done
-  echo
+  [ "$WIZ" = 1 ] || echo
   if [ "$STYLE" != plain ]; then for id in $GUIDE_OPTIONAL; do guide_state "$id" > /dev/null || skipped="$skipped, $(guide_title "$id")"; done; fi
+  if [ "$WIZ" = 1 ]; then if [ -n "$left" ]; then wiz_page "Not finished" none "Not finished yet"; else wiz_page Done none "You are set up"; fi; wiz_hint; fi
   if [ -n "$left" ]; then echo "Not finished: step $left; run ade setup to pick up there."; guide_here_tail; st_summary "${GUIDE_DID#, }" "${skipped#, }" "step $left"; return 0; fi
   hub="$(guide_hub)"; echo "All set: your hub $(hub_label "$hub") is ready ($(tilde "$hub"))."
   echo "next: type ade to open your workspace (your main agent, and a tab per agent)"; guide_here_tail
   st_summary "${GUIDE_DID#, }" "${skipped#, }" ""
+}
+# setup_install (A60): what install.sh runs at a terminal. On a new machine (no hub, and none known) the wizard, from its
+# first screen; with a hub there already, or no room for the wizard, only the tools ADE needs, as before. The wizard runs
+# in a subshell, so that however it ends (the last screen, a stop, Ctrl-C at any question) the last line is how to make
+# the shell find ade, when it does not yet
+setup_install() {
+  local err d me rc
+  err="$( (find_hub) 2>&1 > /dev/null)"; matches "$err" '\(no hub yet: ' || err=""   # no_hub_msg, with no hub known
+  if agent_context || [ -z "$err" ] || ! wiz_can; then setup_tools required; return; fi
+  unset ADE_NO_UPDATE_CHECK   # install.sh's, for the install itself
+  me="$(ade_self)"; d="$(dirname "$me")"
+  [ "$(command -v ade 2> /dev/null)" -ef "$me" ] || case ":$PATH:" in *":$d:"*) ;; *) WIZ_PATH="$d"; PATH="$d:$PATH" ;; esac
+  trap : INT; ( WIZ_INSTALL=1; trap wiz_stopped INT; guide ); rc=$?
+  [ -z "$WIZ_PATH" ] || echo "To type ade in a terminal, add this line to ~/.bashrc or ~/.zshrc and open a new one: export PATH=\"$WIZ_PATH:\$PATH\""
+  exit "$rc"
 }
 # guide_said <step> <1: it was done before>: guide_checked's line; at a terminal (story U10) with its mark, and a step
 # done by this run is named in the summary (GUIDE_DID)
@@ -2373,7 +2452,7 @@ guide_did_hub() { local h; [ "$1" = hub ] && h="$(guide_hub)" && echo " ($(tilde
 guide_said() {
   local line; [ "$STYLE" = plain ] && { guide_checked "$1"; return; }
   line="$(guide_checked "$1")"
-  if guide_state "$1" > /dev/null; then st_say ok "$line"; [ "$2" = 1 ] || GUIDE_DID="$GUIDE_DID, $(guide_title "$1")$(guide_did_hub "$1")"
+  if guide_state "$1" > /dev/null; then wiz_done "$1"; st_say ok "$line"; [ "$2" = 1 ] || GUIDE_DID="$GUIDE_DID, $(guide_title "$1")$(guide_did_hub "$1")"
   else case "$line" in *"Telegram is off"|*"no tools connected"*) st_say skip "$line" ;; *) st_say warn "$line" ;; esac; fi
 }
 
@@ -2385,6 +2464,7 @@ cmd_setup() {
     --tools) { [ $# -eq 1 ] || { [ $# -eq 2 ] && { [ "$2" = required ] || [ "$2" = extras ]; }; }; } || die 2 "usage: ade setup --tools [required|extras]"
       setup_tools "${2:-}"; return ;;
     --diagrams) [ $# -eq 1 ] || die 2 "usage: ade setup --diagrams"; setup_diagrams; return ;;
+    --install) [ $# -eq 1 ] || die 2 "usage: ade setup --install"; setup_install; return ;;   # install.sh's (A60)
     --top|--telegram) [ $# -eq 1 ] || die 2 "usage: ade setup $mode"; hub="$(find_hub)" || exit $?
       if [ "$mode" = --top ]; then setup_top "$hub"; else setup_telegram "$hub"; fi; return ;;
     "") ;;
