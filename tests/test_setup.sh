@@ -586,6 +586,19 @@ node_too_old() {   # A53 AC7: node 18 (Ubuntu 24.04's) is not enough: missing; L
   [ "$(grep -n "^curl file://${NODE_TGZ}-x64.tar.gz$" "$CALLS" | cut -d: -f1)" -lt "$(grep -n '^npx ' "$CALLS" | cut -d: -f1)" ] 2> /dev/null || { cat "$CALLS"; fail "the tarball before npx"; }
 }
 
+install_one_yes_linux() {   # A47 AC2 with A53: on Linux, ade install's one yes covers node (nodejs.org) and Chromium: no second question
+  browser_world nonode; node_fakes; node_ade "$T/ade-node" "$NODE_X64" "$NODE_ARM64"
+  FAKE_OS=Linux FAKE_CPU=x86_64 brn "y\n" install
+  assert_eq "$(grep -c '\[y/N\]' "$T/out")" 1 "asked once"; assert_not_contains "$T/out" "Install node now?" "not again for node"
+  assert_not_contains "$T/out" "Install Chromium" "nor for Chromium"
+  assert_contains "$CALLS" "curl file://${NODE_TGZ}-x64.tar.gz" "node: the pinned tarball"; assert_eq "$(npx_calls)" "$APT_CMD" "then Chromium, on the new node"
+  assert_contains "$T/out" "chromium: installed" "said"
+  browser_world nonode; node_fakes; node_ade "$T/ade-node" "$NODE_X64" "$NODE_ARM64"
+  INSTALL_YES=1 FAKE_OS=Linux FAKE_CPU=x86_64 brn "n\n" setup --tools
+  assert_contains "$T/out" "Install node now?" "an inherited INSTALL_YES: ade setup --tools still asks"
+  assert_not_contains "$CALLS" "curl file://${NODE_TGZ}" "an inherited INSTALL_YES: no answer, no node"; assert_eq "$(npx_calls)" "" "and no Chromium"
+}
+
 node_from_nodejs_org() {   # A53 AC9: on Linux, the pinned node from nodejs.org (file:// here), sha256 checked, into ~/.local/node
   local cpu rc_line
   grep -q '^NODE_DIST="https://nodejs.org/dist"$' "$ADE" || fail "nodejs.org, https"
@@ -887,6 +900,6 @@ readme_pin() {   # A53 AC1: the README names the pins in ade: the Playwright MCP
   n="$(sed -n 's/^NODE_VERSION="\(.*\)"$/\1/p' "$ADE")"; [ -n "$n" ] || fail "the node pin"; grep -qF "node $n" "$REPO/README.md" || fail "README names node $n"
 }
 
-ALL="chromium_mac chromium_ubuntu chromium_other_os chromium_arch chromium_present chromium_no node_required node_too_old node_from_nodejs_org node_stale node_path_linux_only chromium_names_node node_place_rollback node_unpack_checks node_messages node_tar_reason node_install_traced chromium_after_node chromium_not_from_cwd chromium_install_fails readme_pin diagrams_setup check_matches_work live_limit live_not_signed_in live_other_error live_go_on live_hostile sign_in_fails key_store_fails telegram_fails live_test_temp_safety exported_names_cleared ready_whole_line top_keeps_allowed failed_asks_key_again guided_default_mode other_hub_errors_pass reasons_scrubbed gemini_account hidden_on_a_pty installer_asks_first account_signin key_only_on_stdin glm_needs_live_check hub_when_missing guided_session check_changes_nothing top_first_only_one focus_multi_live_tests no_gpt_or_codex telegram_step test_reruns"
+ALL="chromium_mac chromium_ubuntu chromium_other_os chromium_arch chromium_present chromium_no node_required node_too_old install_one_yes_linux node_from_nodejs_org node_stale node_path_linux_only chromium_names_node node_place_rollback node_unpack_checks node_messages node_tar_reason node_install_traced chromium_after_node chromium_not_from_cwd chromium_install_fails readme_pin diagrams_setup check_matches_work live_limit live_not_signed_in live_other_error live_go_on live_hostile sign_in_fails key_store_fails telegram_fails live_test_temp_safety exported_names_cleared ready_whole_line top_keeps_allowed failed_asks_key_again guided_default_mode other_hub_errors_pass reasons_scrubbed gemini_account hidden_on_a_pty installer_asks_first account_signin key_only_on_stdin glm_needs_live_check hub_when_missing guided_session check_changes_nothing top_first_only_one focus_multi_live_tests no_gpt_or_codex telegram_step test_reruns"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok

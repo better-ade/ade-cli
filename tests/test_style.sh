@@ -162,11 +162,11 @@ style_summary() {   # AC7: update, setup and hub new end with the summary block
   style_fixture; bad_plugin; at $COLOR_ENV -- update; strip "$T/out" > "$T/plain"
   grep -A3 "^  Summary" "$T/plain" > "$T/sum" || { cat "$T/plain"; fail "a summary block"; }
   grep -qE "^  . changed +the hub, plugins, Claude Code \(on restart\)$" "$T/sum" || { cat "$T/sum"; fail "what changed"; }
-  grep -qE "^  . skipped +nothing$" "$T/sum" || { cat "$T/sum"; fail "what was skipped"; }
+  grep -qE "^  . skipped +Better Terminal \(not installed; ade install puts it here\)$" "$T/sum" || { cat "$T/sum"; fail "what was skipped (A46)"; }
   grep -qE "^  . needs you +\[3/4\] plugins \(see above\)$" "$T/sum" || { cat "$T/sum"; fail "what needs you"; }
   [ "$(tail -1 "$T/plain")" = "$(tail -1 "$T/sum")" ] || fail "it is the last thing shown"
   style_fixture; rm "$HOME/.claude/plugins/installed_plugins.json"; unset ADE_HUB; no_claude_path; at $COLOR_ENV -- update; strip "$T/out" > "$T/plain"
-  grep -qE "^  . skipped +the hub \(none found\), plugins and Claude Code \(claude is not installed\)$" "$T/plain" || { cat "$T/plain"; fail "skipped parts named"; }
+  grep -qE "^  . skipped +the hub \(none found\), plugins and Claude Code \(claude is not installed\), Better Terminal \(not installed; ade install puts it here\)$" "$T/plain" || { cat "$T/plain"; fail "skipped parts named"; }
   grep -qE "^  . needs you +nothing$" "$T/plain" || fail "nothing needs you"
   # hub new: a local template (no GitHub)
   PATH="$P0"; fresh; unset ADE_STYLE; local TPL="$T/template"; mkdir -p "$TPL/bin"; git init -q "$TPL"; : > "$TPL/bin/lib.sh"

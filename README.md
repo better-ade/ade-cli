@@ -33,12 +33,12 @@ Inside a hub (a copy of [ade-brain](https://github.com/better-ade/ade-brain)) it
 the hub stays the single source of truth and `ade` stays thin. Inside a project it sets up the ADE method, specialist
 agents and skills from their own repos, at pinned versions, and never overwrites a file you already have.
 
-> **Status:** version `0.2.22`. Built: the hub and project commands (A1), orchestrators (A2), `hub new` (A3),
+> **Status:** version `0.2.23`. Built: the hub and project commands (A1), orchestrators (A2), `hub new` (A3),
 > `ade claude` (A4), `ade setup` (A5), `ade ui` (A6), skills (A7), `clean`, `reset` and `uninstall` (A9), `restore`
 > (A10), `update` and update notices (A11, A12), the file viewer (A15), the guided first run (A18), `ade web` (A19),
 > `ade shot` (A20), `ade project` (A21), `ade connect` (A16), a raw Ubuntu install (A22), the tools step (A23), `ade hub import` (I3), `ade shot`
 > on Ubuntu 23.10+ and macOS CI (A24, A25), `ade keys` setting missing keys (A26) and the
-> `ade web` agent monitor with its auth code (M1, M2, M3), a first run that reads right (F1), `ade ui` beside a JetBrains IDE (U1), the clickable `ade ui` (U5) `ade docs` (U6) the no-hub question (A49) and setup making an empty folder the hub (A50), the Telegram restart step (A51), the agents' browser and node from nodejs.org on Linux (A53, A54), `ade claude` going on where it stopped (A52). Not
+> `ade web` agent monitor with its auth code (M1, M2, M3), a first run that reads right (F1), `ade ui` beside a JetBrains IDE (U1), the clickable `ade ui` (U5) `ade docs` (U6) the no-hub question (A49) and setup making an empty folder the hub (A50), the Telegram restart step (A51), the agents' browser and node from nodejs.org on Linux (A53, A54), `ade claude` going on where it stopped (A52), `ade install` and `ade update` installing Better Terminal (A46, A47). Not
 > built yet: keys and the clipboard ([A13](docs/stories/A13-keys-and-clipboard.md)), the vault ([A14](docs/stories/A14-ade-vault.md)) and the
 > connect checks ([A17](docs/stories/A17-connect-check-doctor-restore.md)).
 
@@ -78,12 +78,17 @@ The installer names anything it still lacks in one line and, after your yes at t
 downloads `bun` and node itself (node 24.22.3 from nodejs.org; apt's node is too old), installs Chromium for the agents'
 browser, and asks for your git name and email when git has none yet.
 
+**Everything else in one go** ([A47](docs/stories/A47-ade-install-everything.md)): `ade install` lists what this
+computer has and lacks (the required tools, Claude Code, Better Terminal, ade itself) and changes nothing until your one
+yes at the terminal; `ade install --check` only lists. It never installs a skill or plugin; `ade setup` comes next, for
+your hub, sign-ins and keys.
+
 ## Quick start
 
 ```bash
 ade help                         # Start here, then every command, one line each
 ade help work                    # one command's entry (or ade work --help)
-ade version                      # ade 0.2.22
+ade version                      # ade 0.2.23
 
 # In a project (any git repo); no hub needed
 ade init                         # copy ade-method at its pinned tag; lists what it kept
@@ -454,7 +459,8 @@ Nothing is Done because an agent says so. The verification command, agreed in th
 | `ade shot url <address>` · `ade shot screen` · `ade shot agent <name>` | Screenshots as proof ([A20](docs/stories/A20-screenshots.md)): a page through the hub's headless Chromium (`--full-page`, `--width W`; http, https, or a file inside the project), the whole screen (asks first; `--yes-screen`), or an agent's tab in `ade ui` with keys hidden. Saved as `.ade/evidence/<date>/<time>-<name>.png` with a `.txt` beside it; `--name N`; `--tg [caption]` sends it to you on Telegram when the bot is locked to you | **built** (A20) |
 | `ade setup --tools [required\|extras]` | Install what is missing (git, python3, tmux, gh, gitleaks, node on macOS; the viewer extras yazi, bat, glow, poppler, chafa and Visual Studio Code) with Homebrew or apt, after one yes at a terminal; bun from its own pinned release (sha256 checked, into `~/.bun/bin`, no Homebrew), after its own yes; node on Linux from nodejs.org (node 24.22.3, sha256 pinned, into `~/.local/node`, never apt's), after its own yes; Chromium from the pinned Playwright MCP, after its own yes (A53); `ade doctor` lists each tool | **built** (A15) |
 | `ade metrics [status \| show \| on \| off]` | Usage sharing, off until you say yes ([Usage metrics](#usage-metrics)): `status`, `show` (the exact report for the last complete UTC day; nothing is sent), `on` (at a terminal only), `off` (deletes the install ID and the salt) | **built** (A57) |
-| `ade update [--check \| --rollback \| --auto on\|off]` | ade itself (download, sha256 against the release's `release.json`, checked in a temp folder, the old one kept as `.ade.prev`, one rename; `--rollback` swaps them back), the hub (`git pull --ff-only`, `bin/method sync`; a hub with no `bin/update`, at a terminal: ade-brain's newest release runs its updater on it, which asks first, A37), ade-skills plugins, Claude Code, `ade ui` reloaded in place; nothing is stopped; one notify line | **built** (A11, A37) |
+| `ade install [--check]` | Everything ADE needs on this computer in one go: it first lists the required tools (as `ade setup --tools required`), Claude Code, Better Terminal and ade, each with its version and the newest, and changes nothing; then one yes at a terminal installs each with its own installer (Homebrew or apt and bun's release, Claude Code's installer, that Better Terminal release tag's `install.sh`, `ade update`'s self-update). A part that fails is reported and the rest go on; never from an agent session; never a skill or plugin (that is `ade setup`, which asks first) | **built** (A47) |
+| `ade update [--check \| --rollback \| --auto on\|off]` | ade itself (download, sha256 against the release's `release.json`, checked in a temp folder, the old one kept as `.ade.prev`, one rename; `--rollback` swaps them back), the hub (`git pull --ff-only`, `bin/method sync`; a hub with no `bin/update`, at a terminal: ade-brain's newest release runs its updater on it, which asks first, A37), ade-skills plugins, Claude Code, Better Terminal when installed (that release tag's `install.sh`, at a terminal only; the old app kept as `Better Terminal.old.app`; a running one is told to restart, never quit, A46), `ade ui` reloaded in place; nothing is stopped; one notify line | **built** (A11, A37, A46) |
 
 Exit codes: `0` success, `1` a failure while working (a fetch or a copy), `2` a usage problem or a missing hub, script
 or tool. A hub command exits with whatever the hub's script returns.
@@ -527,7 +533,7 @@ In plain words:
   video), never a program, a bundle, a link file or an archive; `f` shows anything else in its folder.
   **yazi is the exception:** `ade files` uses it only when you set `ADE_FILES=yazi`, and yazi is neither read-only nor
   held to the hub and its projects (it deletes, renames, moves, runs commands and walks anywhere without asking).
-- **Tools are installed only after a yes.** `install.sh`, `ade setup` and `ade setup --tools` show the exact `brew
+- **Tools are installed only after a yes.** `install.sh`, `ade install`, `ade setup` and `ade setup --tools` show the exact `brew
   install` or `sudo apt-get install -y` line and run it only after you answer yes at the terminal; nothing is piped to
   a shell. `ade` downloads two tools itself: bun, a pinned release from bun's GitHub releases, installed only when its
   sha256 matches the release's `SHASUMS256.txt`; and on Linux node 24.22.3 from nodejs.org, installed only when its

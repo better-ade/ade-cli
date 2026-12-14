@@ -189,6 +189,26 @@ script's exit code unchanged. A hub is a folder with `bin/lib.sh` and `hub.conf`
   `.ade/method-version`; ade-skills and ade-agent-registry their pins, when in use.
 - Needed from the hub: `bin/chat send <text>` sends one line on the hub's channel (Telegram); faked in tests.
 
+## Better Terminal (A46, A47)
+- The app of better-ade/ade-terminal. It publishes **no `release.json`**: its newest version is read from
+  `.../ade-terminal/releases/latest/download/SHA256SUMS` (64 KiB at most), whose `Better.Terminal_<X.Y.Z>_*` asset
+  names must all carry one and the same version. It is the A12 component `ade-terminal` (urgency always `normal`,
+  no `min_supported`, no summary); its banner says "Better Terminal".
+- Found at: macOS `Better Terminal.app` in `$ADE_PREFIX` when set, else `/Applications`, else `~/Applications`
+  (version: `Contents/Info.plist` `CFBundleShortVersionString`); Linux the `better-terminal` .deb (`dpkg-query`), else
+  the AppImage ade put at `$ADE_TERMINAL_DIR/ade` (default `~/.local/share/better-terminal`, never `~/.local/bin/ade`,
+  which is ade itself), its version in `~/.config/ade/terminal-version`.
+- Installed only with that release tag's own installer, `$ADE_TERMINAL_RAW/v<X.Y.Z>/docs/install.sh --version
+  v<X.Y.Z>` (default `https://raw.githubusercontent.com/better-ade/ade-terminal`), never main's; stdin closed;
+  install.sh checks the download against the release's SHA256SUMS, and ade refuses where no `shasum`/`sha256sum`
+  exists. Only at a terminal, never in an agent session. A running app is never quit.
+- macOS: ade keeps the previous app as `Better Terminal.old.app` beside it, and puts it back when install.sh fails or
+  the new app does not say the version asked for.
+- `ade install` (A47) uses the same finding and installing; it runs each part's installer after its one yes
+  (`pkgs_install`'s and `bun_install`'s own questions are skipped then), and never installs a skill or plugin.
+- **Residual risk (stated):** install.sh and SHA256SUMS come from the same repo and release, so the check proves
+  integrity, not authenticity (as A12's).
+
 ## `ade files`, `ade view`, the link picker and the tools ade installs (A15)
 - Roots (no question): the hub's physical path, every checkout in `projects/*/ACCESS.md` and `ops/*/ACCESS.md`
   (`| Repo | Checkout | Branch |`, absolute or `~/`), and the git top level of the working folder (`ade view --cwd
@@ -321,10 +341,15 @@ script's exit code unchanged. A hub is a folder with `bin/lib.sh` and `hub.conf`
   a bad `ADE_HUB`, usage).
 - The ADE Computer marker: the file `/etc/ade-computer` (any content; `ADE_COMPUTER_MARKER` points elsewhere in
   tests). In one, the guide's first line says so, the GitHub step says the sign-in stays in the computer's home,
-  `xdg-open` opens the GitHub address only after a yes and only when `DISPLAY` is set (else `GH_BROWSER=true`), and
-  the one-time code is shown again in block letters.
+  gh runs with `GH_PROMPT_DISABLED=1` and `GH_BROWSER=true` (it asks nothing and opens nothing; A59), the relay opens
+  the address gh prints with `xdg-open` only after a yes and only when `DISPLAY` is set, and the one-time code is
+  shown again in block letters. Ctrl-C there, while gh signs in: `GitHub sign-in stopped; run <command> when you are
+  ready`, exit 130. Once gh has signed in (the wait for the browser, or `gh auth setup-git`), Ctrl-C stops nothing: the
+  step goes on (git set up, or one line saying how to set it up), and it never reaches the browser.
 - GitHub: `gh auth status --hostname github.com` (checks), `gh auth login --hostname github.com --git-protocol https
-  --web` (signs in, on the person's terminal), `gh api user --jq .login` (the name shown, control characters removed).
+  --web` (signs in, on the person's terminal, after a yes to `Sign in to GitHub now?`; a no: `GitHub sign-in skipped;
+  your hub needs it: run <command> when you are ready`, exit 1; in an ADE Computer with `--scopes workflow`, then
+  `gh auth setup-git --hostname github.com`), `gh api user --jq .login` (the name shown, control characters removed).
   Never `gh auth token`, `--show-token` or `--with-token`.
 - `ade hub new`: a clone whose `bin/init` has not finished holds `.git/ade-hub-new` (the hub name); `ade hub new
   <name>` with that folder picks up there, and the guide's hub step picks up the first one under `~/hubs`. `bin/init`
