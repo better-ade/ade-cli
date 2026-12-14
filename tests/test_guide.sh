@@ -885,6 +885,103 @@ here_summary_names_hub() {   # A50 AC8
   grep -qE "changed +.*Your hub \(~/work/newhub, made in this folder\)" "$T/sum" || { cat "$T/sum"; fail "the summary names the hub and its source"; }
 }
 
-ALL="guide_github_no guide_computer_asks_nothing guide_computer_browser_yes guide_github_ctrl_c guide_github_ctrl_c_signed_in here_rename_keeps_folder here_resumes_half_made here_name_not_repo_safe here_dotfile_not_empty here_asks_with_ade_hub here_asks_with_default_hub here_makes_this_folder_the_hub here_use_keeps_today here_not_asked_when_not_empty_or_in_hub here_no_terminal_hint hub_new_into_empty_folder here_summary_names_hub tools_other_no_glob tools_step_in_order tools_list_from_recipes tools_connect_picked tools_noted_names_only tools_skip tools_second_run tools_nothing_secret guide_asks_git_identity guide_tools_then_first_save guide_first_save guide_install_fails guide_claude_sign_in_fails guide_gh_fails guide_repo_fails guide_init_fails guide_live_test_fails guide_empty_hint guide_session_fails hub_new_resume_flags guide_computer_relay guide_installs_claude guide_offers guide_resumes guide_choices_forgive guide_github_sign_in hub_new_forgives_and_resumes notice_one_line guide_in_computer guide_happy_path tg_one_bot key_no_paste guide_hostile"
+# A60: the set-up wizard, one screen per step, at a colour terminal with room for it (24 rows of 100 columns here)
+W() {   # W <out> <step>... -- <ade arguments>: ade at that terminal, its steps as drive's; the code in RC
+  local o="$1" s=(); shift; while [ "$1" != -- ]; do s+=("$1"); shift; done; shift
+  RC=0; (cd "${WD:-$T/cwd}" && drive "$o" ${s[@]+"${s[@]}"} -- env -u NO_COLOR -u ADE_STYLE -u CI -u COLUMNS -u LINES PATH="$F:$T/sys" TERM=xterm-256color \
+    LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 ${WENV:-} "$BASH" "$ADE" "$@") || RC=$?
+  strip "$o" > "$T/plain"
+}
+WIZ_STEPS=(w:"Enter: start" k:'\r' w:"How do you use Claude" k:'\r' w:"Enter: next" k:'\r' w:"Sign in to GitHub now" k:y w:"Enter: next" k:'\r' \
+  w:"Name for your hub" k:'acme\r' w:"Kind of teammate" k:'staff software engineer\r' w:"Who this hub works for" k:'Acme\r' w:"Owner (" k:'Sam\r' \
+  w:"Pick one" k:'1\r' w:"Pick any" k:'\r' w:"Enter: next" k:'\r' w:"Your tools" w:"Enter: next" k:'\r' w:"checked: your first project" w:"Enter: next" k:'\r' \
+  w:"from Telegram?" k:n w:"Enter: next" k:'\r')
+bars() { grep -cE "^ ADE set-up +$1 *$" "$T/plain"; }
+wiz_fixture() { fresh; fakes; export MAKE_PROJECT=web; }
+wizard_pages() {   # AC1: a welcome, one screen per step with where you are, and an ending; the steps themselves as ever
+  wiz_fixture; W "$T/out" "${WIZ_STEPS[@]}" -- setup; [ "$RC" = 0 ] || { cat "$T/plain"; fail "the wizard finishes (exit $RC)"; }
+  [ "$(bars Welcome)" = 1 ] || { cat "$T/plain"; fail "one welcome"; }
+  for n in 2 3 4 5 6 7; do [ "$(bars "Step $n of 7")" = 1 ] || { cat "$T/plain"; fail "one screen for step $n"; }; done
+  [ "$(bars "Step 1 of 7")" = 0 ] || fail "a step already done has no screen"
+  [ "$(bars Done)" = 1 ] || fail "a last screen"
+  assert_contains "$T/plain" "✓ Claude  › Sign in  · GitHub  · Hub  · Tools  · Project  · Telegram" "where you are, first"
+  assert_contains "$T/plain" "✓ Claude  ✓ Sign in  ✓ GitHub  ✓ Hub  · Tools  ✓ Project  › Telegram" "where you are, last"
+  assert_contains "$T/plain" "All set: your hub acme is ready" "the ending"
+  [ -f "$HOME/hubs/acme/hub.conf" ] && [ -d "$HOME/hubs/acme/projects/web" ] || fail "the hub and the project are there"
+}
+wizard_only_with_room() {   # AC2: no room, no colour or ADE_WIZARD=off: the running text, without a title bar or a wait
+  wiz_fixture; signed_in claude gh; local s=(w:"Name for your hub" k:'\x03')
+  WENV="ADE_WIZARD=off" W "$T/out" "${s[@]}" -- setup; [ "$(bars '.*')" = 0 ] || fail "ADE_WIZARD=off"; assert_contains "$T/plain" "Step 4 of 7: Your hub" "the running text"
+  PTY_ROWS=17 W "$T/out" "${s[@]}" -- setup; [ "$(bars '.*')" = 0 ] || fail "17 rows"; assert_contains "$T/plain" "Step 4 of 7: Your hub" "17 rows: the running text"
+  PTY_COLS=79 W "$T/out" "${s[@]}" -- setup; [ "$(bars '.*')" = 0 ] || fail "79 columns"
+  WENV="NO_COLOR=1" W "$T/out" "${s[@]}" -- setup; [ "$(bars '.*')" = 0 ] || fail "NO_COLOR"
+  WENV="CLAUDECODE=1" W "$T/out" -- setup; [ "$RC" = 2 ] && [ "$(bars '.*')" = 0 ] || fail "an agent session"
+  PTY_ROWS=18 PTY_COLS=80 W "$T/out" w:"Enter: start" k:q -- setup; [ "$(bars Welcome)" = 1 ] || fail "18 rows of 80 columns have room"
+  awk 'length($0) > 400' "$T/plain" | grep -q . && fail "a long line"; return 0
+}
+wizard_stop() {   # AC3: Ctrl-C, q and Esc at the end of a screen stop, say how to come back, and leave the terminal as it was
+  wiz_fixture; signed_in claude gh; local k want
+  for k in '\x03' q '\x1b' '\x04'; do want=1; [ "$k" != '\x03' ] || want=130
+    (cd "$T/cwd" && drive "$T/out" w:"Enter: start" k:"$k" -- env -u NO_COLOR -u ADE_STYLE -u CI PATH="$F:$T/sys" TERM=xterm-256color LANG=en_US.UTF-8 \
+      "$BASH" -c "$TTY_STATE > '$T/before'; '$BASH' '$ADE' setup; rc=\$?; $TTY_STATE > '$T/after'; exit \$rc"); RC=$?
+    strip "$T/out" > "$T/plain"
+    [ "$RC" = "$want" ] || { cat "$T/plain"; fail "$k: exit $RC, not $want"; }
+    assert_contains "$T/plain" "to come back, run ade setup" "$k: how to come back"
+    assert_eq "$(cat "$T/after")" "$(cat "$T/before")" "$k: the terminal's settings as they were"
+  done
+  [ ! -e "$HOME/hubs" ] || fail "nothing was made"
+}
+wizard_scrollback() {   # AC4: no screen is wiped from the scrollback and no second screen is used
+  wiz_fixture; signed_in claude gh; W "$T/out" w:"Enter: start" k:'\r' w:"Name for your hub" k:'\x03' -- setup
+  ! LC_ALL=C grep -qE "$(printf '\033')\[(2J|3J|\?1049h|\?47h)" "$T/out" || fail "a screen was wiped"
+  [ "$(LC_ALL=C grep -c "$(printf '\033')\[H$(printf '\033')\[J" "$T/out")" = 2 ] || fail "two screens, each from the top"
+  python3 -c 'import re, sys; d = open(sys.argv[1], "rb").read().replace(b"\r", b""); sys.exit(len(re.findall(rb"\n{24}\x1b\[H\x1b\[J", d)) != 2)' "$T/out" \
+    || fail "each screen first scrolls the last one up, a whole window of 24 rows"
+}
+wizard_typed_ahead() {   # AC5: keys typed while a step works do not turn the page
+  wiz_fixture; signed_in gh; W "$T/out" w:"Enter: start" k:'\r' w:"How do you use Claude" k:'\r\r\r\r' w:"Enter: next" s:1 k:'\x03' -- setup
+  [ "$RC" = 130 ] && [ "$(bars "Step 4 of 7")" = 0 ] || { cat "$T/plain"; fail "the next screen came by itself"; }
+}
+wizard_home() {   # AC6: ade with no hub opens the same first screen; its one question starts the steps
+  wiz_fixture; signed_in claude gh; W "$T/out" w:"Set up now?" k:y w:"Name for your hub" k:'\x03' --
+  [ "$(bars Welcome)" = 1 ] && [ "$(bars "Step 4 of 7")" = 1 ] || { cat "$T/plain"; fail "welcome, then the first step"; }
+  ! grep -q "Enter: start" "$T/plain" || fail "asked twice"
+  W "$T/out" w:"Set up now?" k:n --; assert_contains "$T/plain" "Later: run ade setup" "no: later"
+  mkdir -p "$HOME/.config/ade"; echo "$T/gone" > "$HOME/.config/ade/hub"; W "$T/out" w:"Set up now?" k:n --
+  assert_contains "$T/plain" "which is not a hub" "a broken default hub is said"; [ "$(bars '.*')" = 0 ] || fail "and no screen hides it"
+}
+wizard_install() {   # AC7: ade setup --install: the wizard on a new machine; only the tools with a hub, off a terminal or without room
+  wiz_fixture; signed_in claude gh
+  W "$T/out" w:"Enter: start" k:q -- setup --install; [ "$(bars Welcome)" = 1 ] || { cat "$T/plain"; fail "a new machine: the wizard"; }
+  A setup --install < /dev/null || fail "off a terminal"; [ "$(cat "$T/out")" = "tools: everything ade uses is installed" ] || { cat "$T/out"; fail "off a terminal: only the tools"; }
+  PTY_ROWS=10 W "$T/out" -- setup --install; [ "$RC" = 0 ] && [ "$(bars '.*')" = 0 ] || fail "no room: only the tools"
+  A hub new acme --persona tech-lead --client Acme --owner Sam < /dev/null || { cat "$T/out"; fail "hub acme"; }
+  W "$T/out" -- setup --install; [ "$RC" = 0 ] && [ "$(bars '.*')" = 0 ] || { cat "$T/plain"; fail "a hub is there: only the tools"; }
+  wiz_fixture; signed_in claude gh; A hub new acme --persona tech-lead --client Acme --owner Sam < /dev/null || fail "hub acme again"; rm -f "$HOME/.config/ade/hub"
+  W "$T/out" -- setup --install; [ "$RC" = 0 ] && [ "$(bars '.*')" = 0 ] || { cat "$T/plain"; fail "a hub is known, none is the default: only the tools"; }
+  A setup --install x < /dev/null; [ $? = 2 ] || fail "a wrong argument"
+}
+wizard_path() {   # AC8: an ade the shell does not find yet: the last screen says how to add it
+  wiz_fixture; W "$T/out" "${WIZ_STEPS[@]}" -- setup --install; [ "$RC" = 0 ] || { cat "$T/plain"; fail "exit $RC"; }
+  assert_contains "$T/plain" "export PATH=\"$(dirname "$ADE"):\$PATH\"" "the line for the shell"
+  wiz_fixture; W "$T/out" "${WIZ_STEPS[@]}" -- setup; [ "$RC" = 0 ] || fail "ade setup: exit $RC"; ! grep -q "export PATH=" "$T/plain" || fail "ade setup never says it"
+  # however it stops, the line for the shell is the last one, after how to come back (review of A60, finding 1)
+  local last="export PATH=\"$(dirname "$ADE"):\$PATH\"" k
+  for k in q '\x03'; do wiz_fixture; signed_in claude gh; W "$T/out" w:"Enter: start" k:"$k" -- setup --install; wiz_last "$last" "$k at Welcome"; done
+  W "$T/out" w:"Enter: start" k:'\r' w:"Name for your hub" k:'\x03' -- setup --install; [ "$RC" = 130 ] || fail "Ctrl-C at a typed question: exit $RC"
+  wiz_last "$last" "Ctrl-C at a typed question"
+  mkdir -p "$T/linked"; ln -s "$ADE" "$T/linked/ade"; WENV="PATH=$T/linked:$F:$T/sys" W "$T/out" w:"Enter: start" k:q -- setup --install
+  ! grep -q "export PATH=" "$T/plain" || fail "the shell finds this ade through a link: nothing to add"
+}
+wiz_last() {   # <the line's end> <when>
+  grep -v '^[[:space:]]*$' "$T/plain" | tail -1 > "$T/last"; assert_contains "$T/last" "$1" "$2: the line for the shell is the last"
+  assert_contains "$T/plain" "to come back, run ade setup" "$2: how to come back"
+}
+wizard_hint_seen() {   # a folder with only dotfiles and a hub elsewhere: which hub is used is on a screen that waits
+  here_fixture; signed_in claude gh; : > "$HERE/.envrc"; WD="$HERE" W "$T/out" w:"Enter: start" k:'\r' w:"Pick one" k:'\x03' -- setup
+  awk '/^ ADE set-up +Step 4 of 7/ { on = 1 } on' "$T/plain" > "$T/page"; assert_contains "$T/page" "this folder is not a hub; setup is using ~/hubs/acme" "on step 4's screen"
+}
+
+ALL="wizard_hint_seen wizard_pages wizard_only_with_room wizard_stop wizard_scrollback wizard_typed_ahead wizard_home wizard_install wizard_path guide_github_no guide_computer_asks_nothing guide_computer_browser_yes guide_github_ctrl_c guide_github_ctrl_c_signed_in here_rename_keeps_folder here_resumes_half_made here_name_not_repo_safe here_dotfile_not_empty here_asks_with_ade_hub here_asks_with_default_hub here_makes_this_folder_the_hub here_use_keeps_today here_not_asked_when_not_empty_or_in_hub here_no_terminal_hint hub_new_into_empty_folder here_summary_names_hub tools_other_no_glob tools_step_in_order tools_list_from_recipes tools_connect_picked tools_noted_names_only tools_skip tools_second_run tools_nothing_secret guide_asks_git_identity guide_tools_then_first_save guide_first_save guide_install_fails guide_claude_sign_in_fails guide_gh_fails guide_repo_fails guide_init_fails guide_live_test_fails guide_empty_hint guide_session_fails hub_new_resume_flags guide_computer_relay guide_installs_claude guide_offers guide_resumes guide_choices_forgive guide_github_sign_in hub_new_forgives_and_resumes notice_one_line guide_in_computer guide_happy_path tg_one_bot key_no_paste guide_hostile"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok

@@ -33,7 +33,7 @@ Inside a hub (a copy of [ade-brain](https://github.com/better-ade/ade-brain)) it
 the hub stays the single source of truth and `ade` stays thin. Inside a project it sets up the ADE method, specialist
 agents and skills from their own repos, at pinned versions, and never overwrites a file you already have.
 
-> **Status:** version `0.2.23`. Built: the hub and project commands (A1), orchestrators (A2), `hub new` (A3),
+> **Status:** version `0.2.24`. Built: the hub and project commands (A1), orchestrators (A2), `hub new` (A3),
 > `ade claude` (A4), `ade setup` (A5), `ade ui` (A6), skills (A7), `clean`, `reset` and `uninstall` (A9), `restore`
 > (A10), `update` and update notices (A11, A12), the file viewer (A15), the guided first run (A18), `ade web` (A19),
 > `ade shot` (A20), `ade project` (A21), `ade connect` (A16), a raw Ubuntu install (A22), the tools step (A23), `ade hub import` (I3), `ade shot`
@@ -53,12 +53,18 @@ git clone https://github.com/better-ade/ade-cli && cd ade-cli && ./install.sh
 `install.sh` writes `~/.local/bin/ade` with the version stamped in, and tells you when that folder is not on your
 `PATH`. Pass a prefix to install somewhere else: `./install.sh /usr/local`. Re-run it after a `git pull` to upgrade.
 
+On a new machine the install goes on to a set-up wizard, one screen per step: your sign-ins, your hub, your first
+project. Enter moves on, Ctrl-C stops, and `ade setup` comes back to where you were. `ADE_WIZARD=off` shows the same
+steps as plain text.
+
 Or in one line ([A3](docs/stories/A3-hub-new-and-first-run.md)): the tagged release that main's `VERSION` names, never
 main itself (`ADE_CLI_REF=v0.1.0` picks another release by its tag).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/better-ade/ade-cli/main/install.sh | bash
 ```
+
+Pasting it with other commands after it? End the line in `| ADE_WIZARD=off bash`, so no screen waits for a key.
 
 **On Ubuntu** (server or desktop, 24.04; [A22](docs/stories/A22-raw-ubuntu.md)): a fresh Ubuntu Server has no `curl`,
 `git` or `python3`, and Ubuntu Desktop has no `curl` or `git`. Install them first, or let the installer offer it:
@@ -88,7 +94,7 @@ your hub, sign-ins and keys.
 ```bash
 ade help                         # Start here, then every command, one line each
 ade help work                    # one command's entry (or ade work --help)
-ade version                      # ade 0.2.23
+ade version                      # ade 0.2.24
 
 # In a project (any git repo); no hub needed
 ade init                         # copy ade-method at its pinned tag; lists what it kept

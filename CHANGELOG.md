@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+## 0.2.24
+- A set-up wizard (A60): on a new machine, installing ade goes straight on to the set-up, one screen per step, with
+  the steps done and to do at the top. `ade setup` and the first `ade` open the same wizard. A small window, `NO_COLOR`
+  or `ADE_WIZARD=off` gives the plain text as before; a script or an agent never sees it.
+
 ## 0.2.23
 - `ade update` updates Better Terminal (A46): when the app is installed and a newer release is out, at a terminal it
   runs that release tag's own `install.sh --version vX.Y.Z` (which checks the download against the release's

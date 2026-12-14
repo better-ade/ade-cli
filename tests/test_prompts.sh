@@ -7,60 +7,7 @@
 ESC="$(printf '\033')"
 COLOR_ENV="TERM=xterm-256color LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8"
 
-# drive <out> <step>... -- <command...>: the command on a pseudo-terminal (its controlling terminal, stdin, stdout and
-# stderr). Steps: w:<text> waits (up to 10s) until the text has shown after the last wait, k:<keys> types them (\x1b[B is
-# the down arrow) and s:<seconds> waits. What it showed goes to <out>; exits with its code.
-drive() {
-  python3 - "$@" <<'PY'
-import fcntl, os, pty, select, signal, struct, sys, termios, time
-a = sys.argv[1:]; outp = a.pop(0); steps = []
-while a[0] != "--": steps.append(a.pop(0))
-cmd = a[1:]
-pid, fd = pty.fork()
-if pid == 0:
-    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", int(os.environ.get("PTY_ROWS", "24")), 100, 0, 0))
-    os.execvp(cmd[0], cmd)
-buf = b""; st = None; mark = 0
-def pump(t):
-    global buf
-    r, _, _ = select.select([fd], [], [], t)
-    if not r: return True
-    try: b = os.read(fd, 65536)
-    except OSError: b = b""
-    buf += b
-    return bool(b)
-for s in steps:
-    k, v = s[0], s[2:]
-    if k == "w":
-        end = time.time() + 10; w = v.encode()
-        while w not in buf[mark:] and time.time() < end:
-            if not pump(0.05): break
-        i = buf.find(w, mark)
-        if i < 0: sys.stderr.write("drive: never showed: %s\n" % v)
-        else: mark = i + len(w)
-    elif k == "k":
-        end = time.time() + 0.15
-        while time.time() < end: pump(0.02)
-        os.write(fd, v.encode().decode("unicode_escape").encode("latin-1"))
-    elif k == "s":
-        end = time.time() + float(v)
-        while time.time() < end: pump(0.05)
-end = time.time() + 20
-while time.time() < end:
-    if not pump(0.05): break
-    if st is None:
-        p, s = os.waitpid(pid, os.WNOHANG)
-        if p: st = s; end = min(end, time.time() + 0.5)
-if st is None:
-    try: os.kill(pid, signal.SIGKILL)
-    except OSError: pass
-    _, st = os.waitpid(pid, 0)
-open(outp, "wb").write(buf)
-sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st))
-PY
-}
 DOWN='\x1b[B'; UP='\x1b[A'
-strip() { python3 -c 'import re, sys; sys.stdout.write(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", sys.stdin.read()).replace("\r", ""))' < "$1"; }
 no_esc() { ! LC_ALL=C grep -q "$ESC" "$1" || { cat -v "$1"; fail "$2: an escape code was written"; }; }
 
 # a local hub template whose bin/init --list offers four personas (sre, dev, pm, data); bin/init records its arguments
@@ -159,8 +106,6 @@ prompt_piped_same() {   # AC5: input piped (or plain, or no colour) is today's p
   # every existing prompt test (test_project, test_guide, test_clean, ...) runs piped and plain: tests/run.sh, unchanged
 }
 
-# the terminal's settings (all of them, but PENDIN: macOS sets it whenever line mode comes back, until the next read)
-TTY_STATE="python3 -c 'import termios; a = termios.tcgetattr(0); a[3] &= ~getattr(termios, \"PENDIN\", 0); print(a)'"
 prompt_restore() {   # AC6: Ctrl-C, Esc or q: the terminal as it was (echo, line mode, cursor), today's stopped line
   local k code
   for k in '\x03' '\x1b' q; do

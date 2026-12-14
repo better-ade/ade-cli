@@ -38,3 +38,14 @@
 - `ask_raw_on` saves `stty -g` and the EXIT, INT, TERM and HUP traps. `ask_raw_off` puts the settings back, shows the
   cursor (`ESC[?25h`) and reinstalls the caller's traps. It runs on every way out: an answer, Esc, q, Ctrl-D, Ctrl-C,
   TERM (143), HUP (129) and exit (the caller's EXIT command still runs).
+
+## The set-up wizard (story A60)
+- `wiz_can`: `STYLE=color`, stdin and stdout TTYs, at least 18 rows of 80 columns, `ADE_WIZARD` not `off`. Then the
+  guide sets `WIZ=1`; otherwise its output is the running text, unchanged.
+- A step prints through `guide_step` (its heading) and ends with `wiz_next <what Enter does>`. Enter or Space goes on;
+  Esc, `q` and Ctrl-D are no answer (exit 1); Ctrl-C is 130. Keys typed before the line shows are dropped.
+- `wiz_page <right of the bar> <step id|none|""> <title|"">` starts a screen: newlines, then `ESC[H ESC[J`. Never
+  `ESC[2J`, `ESC[3J` or the alternate screen: what a step printed stays in the scrollback.
+- `ade setup --install` is for `install.sh` only: the wizard when there is no hub and none is known, else `ade setup --tools required`.
+  However the wizard ends, its last line is how to put `ade` on the PATH, when the shell does not find it.
+  `install.sh` finds it by the text `setup --install` in the installed `ade`, so that text must stay in the file.

@@ -81,5 +81,10 @@ case ":$PATH:" in *":$prefix/bin:"*) ;; *) echo "add $prefix/bin to your PATH (i
 # them; a missing one is installed (Homebrew or apt; bun from its own release, sha256 checked; node on Linux from
 # nodejs.org, sha256 checked, never apt's; Chromium from the pinned Playwright MCP) only after a yes typed at this
 # terminal; piped or without a terminal it only names them.
-if [ -t 1 ] && { : < /dev/tty; } 2> /dev/null; then ADE_NO_UPDATE_CHECK=1 "$prefix/bin/ade" setup --tools required < /dev/tty || true
+# At a terminal a new machine goes straight on to the set-up wizard (A60), which checks the same tools first; an older
+# release (ADE_CLI_REF) has no wizard. The terminal by its own name: on macOS a program cannot wait for keys on /dev/tty.
+if [ -t 1 ] && { : < /dev/tty; } 2> /dev/null; then
+  exec 3>&1; term="$(tty <&3 2> /dev/null || true)"; exec 3>&-; { [ -r "$term" ] && [ -c "$term" ]; } || term=/dev/tty
+  if grep -q 'setup --install' "$prefix/bin/ade"; then ADE_NO_UPDATE_CHECK=1 "$prefix/bin/ade" setup --install < "$term" || true
+  else ADE_NO_UPDATE_CHECK=1 "$prefix/bin/ade" setup --tools required < "$term" || true; fi
 else ADE_NO_UPDATE_CHECK=1 "$prefix/bin/ade" setup --tools required < /dev/null | grep -v '^tools: everything' || true; fi
