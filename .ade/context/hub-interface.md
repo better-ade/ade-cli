@@ -183,6 +183,8 @@ script's exit code unchanged. A hub is a folder with `bin/lib.sh` and `hub.conf`
   empty), `.seen` (the last version announced), `ade-cli.tried` (the last version auto-install acted on),
   `installing` and `auto.log` (a running or finished auto-install; the next command prints it whole, then removes it).
 - `~/.config/ade/auto-update`: `on` or `off` (`ade update --auto on|off`); absent = on. `ADE_NO_AUTO_UPDATE=1` = off.
+- `~/.config/ade/metrics` and `metrics-sent` (A57): usage sharing's answer and the last day sent; the detached job
+  sends the reports. See `usage-metrics.md`.
 - Installed versions: ade-cli the stamped version; ade-brain the hub's `VERSION`; ade-method the project's
   `.ade/method-version`; ade-skills and ade-agent-registry their pins, when in use.
 - Needed from the hub: `bin/chat send <text>` sends one line on the hub's channel (Telegram); faked in tests.
