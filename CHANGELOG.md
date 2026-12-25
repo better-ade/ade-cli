@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.2.25
+
+- Optional usage sharing (A57), off unless you say yes. After `ade setup` or `ade update`, ade asks once; with a yes it
+  sends once a day a random install ID, its version, your OS, your hub count and token counts per model under a random
+  hub ID. Never names, paths, prompts, code or keys. `ade metrics show` prints the report; `ade metrics on|off` changes
+  it; `DO_NOT_TRACK` and `ADE_METRICS=off` win. The collector is not live yet, so nothing is received until it is.
 
 ## 0.2.24
 - A set-up wizard (A60): on a new machine, installing ade goes straight on to the set-up, one screen per step, with
