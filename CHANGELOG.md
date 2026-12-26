@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.26
 
-- Usage sharing (only after your yes) now sends to the collector at `ade-metrics.fly.dev`.
+- Usage sharing (only after your yes) now sends to the collector at `ade-metrics.fly.dev`, which is live.
 
 ## 0.2.25
 
