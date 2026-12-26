@@ -233,7 +233,7 @@ make_prompt_hub() {
   cat > "$T/hub/bin/prompt" <<'STUB'
 #!/bin/bash
 case "$*" in --help|-h) echo "usage: bin/prompt share [file]"; exit 0 ;; esac
-echo "hub=$HUB"; for a in "$@"; do echo "arg:$a"; done
+echo "hub=$HUB"; echo "pwd=$PWD"; echo "agent=${CLAUDECODE:-}"; for a in "$@"; do echo "arg:$a"; done
 cat; echo "on stderr" >&2; exit "${PROMPT_RC:-0}"
 STUB
   chmod +x "$T/hub/bin/prompt"
@@ -249,8 +249,9 @@ prompt_routes() {   # PS1 AC13
     cmp -s "$T/o" "$T/want" || { diff "$T/want" "$T/o"; fail "$a: stdout unchanged"; }
     assert_eq "$(cat "$T/e")" "on stderr" "$a: stderr is the script's"
   done
-  printf 'one\n  two $(x)\tthree' | bash "$ADE" prompt load > "$T/o" 2> /dev/null
-  printf 'hub=%s\narg:load\none\n  two $(x)\tthree' "$T/hub" > "$T/want"
+  # from another folder, in an agent session: the folder and the variable load's refusal reads both reach the script
+  mkdir -p "$T/else"; printf 'one\n  two $(x)\tthree' | ( cd "$T/else" && CLAUDECODE=1 bash "$ADE" prompt load > "$T/o" 2> /dev/null )
+  printf 'hub=%s\npwd=%s\nagent=1\narg:load\none\n  two $(x)\tthree' "$T/hub" "$T/else" > "$T/want"
   cmp -s "$T/o" "$T/want" || { diff "$T/want" "$T/o"; fail "stdin reaches the script byte for byte"; }
   for a in 1 2; do
     PROMPT_RC=$a bash "$ADE" prompt share f < /dev/null > /dev/null 2>&1; assert_eq "$?" "$a" "exit $a returned"
