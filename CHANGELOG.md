@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `ade prompt share` and `ade prompt load`: hand a prompt to another person by paste or file, through the hub's
+  `bin/prompt`. A hub without that script is told to update.
+
 ## 0.2.26
 
 - Usage sharing (only after your yes) now sends to the collector at `ade-metrics.fly.dev`, which is live.

@@ -7,7 +7,7 @@ hostile_fixture() {
   make_method_repo; make_registry_repo; make_skills_repo; stub_claude
   H="$T/hub"; make_hub "$H" hub; echo "HUB_NAME=acme" > "$H/hub.conf"; mkdir -p "$H/projects/api" "$T/cwd"
   export ARGS="$T/args"; local s
-  for s in work sessions dispatch notify chat method keys models roles doctor sync context agent; do
+  for s in work sessions dispatch notify chat method keys models roles doctor sync context prompt agent; do
     printf '#!/bin/bash\nprintf "%%s\\0" "$@" > "$ARGS"\n' > "$H/bin/$s"; chmod +x "$H/bin/$s"; done
   cp "$H/bin/work" "$T/hook"; export ADE_HUB="$H" ADE_HOOK_BIN="$T/hook"
   mkdir -p "$T/fakebin"; printf '#!/bin/bash\nprintf "%%s\\0" "$@" >> "$T/tmux.args"\nexit 0\n' > "$T/fakebin/tmux"; chmod +x "$T/fakebin/tmux"
@@ -27,7 +27,7 @@ got_arg() { [ -f "$ARGS" ] && X="$1" python3 -c 'import os,sys; sys.exit(0 if os
 # as data that reaches bin/init intact (exit 0); none = takes no name. X is the hostile input.
 table() {
   case "$1" in
-    work|dispatch|notify|chat|method|keys|models|roles|doctor|sync|context|agent-run|status) echo "D1|$1 X" ;;
+    work|dispatch|notify|chat|method|keys|models|roles|doctor|sync|context|prompt|agent-run|status) echo "D1|$1 X" ;;
     open) echo "D2|open X" ;;
     orchestrator) echo "R|orchestrator new X --hub $H"; echo "R|orchestrator start X"; echo "R|orchestrator stop X"
       echo "R|orchestrator logs X"; echo "R|orchestrator remove X" ;;
