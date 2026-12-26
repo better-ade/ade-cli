@@ -4861,7 +4861,7 @@ update_check() {   # before a command: what the cache says (no request here), an
 # --- usage metrics (story A57; contract: .ade/context/usage-metrics.md): off until a person says yes ---
 # ~/.config/ade/metrics: consent=yes|no, and with yes the install ID (16 random bytes) and the salt of the hub IDs (32);
 # metrics-sent: the last day sent. DO_NOT_TRACK or ADE_METRICS=off always wins; no variable or file turns sharing on.
-METRICS_URL="https://metrics.ade.ardata.tech/v1/day"   # the collector's address: A57b sets the final value
+METRICS_URL="https://ade-metrics.fly.dev/v1/day"   # the collector's address (A57b)
 metrics_url() { if file_urls_ok && [ -n "${ADE_METRICS_URL:-}" ]; then printf '%s' "$ADE_METRICS_URL"; else printf '%s' "$METRICS_URL"; fi; }
 metrics_get() { sed -n "s/^$1=//p" "$CONF_DIR/metrics" 2> /dev/null | head -1; }
 metrics_off_env() {   # DO_NOT_TRACK set to anything but empty, 0 or false; ADE_METRICS off, 0, no, false, disabled or none, any case

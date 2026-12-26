@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Usage sharing (only after your yes) now sends to the collector at `ade-metrics.fly.dev`.
+
 ## 0.2.25
 
 - Optional usage sharing (A57), off unless you say yes. After `ade setup` or `ade update`, ade asks once; with a yes it
