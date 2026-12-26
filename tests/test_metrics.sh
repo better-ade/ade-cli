@@ -364,6 +364,7 @@ metrics_send_daily() {   # AC7
 metrics_url_fixed() {   # AC8
   mfix; assert_eq "$(grep -c '^METRICS_URL=' "$ADE")" 1 "one line in ade"
   grep -qE '^METRICS_URL="https://[a-z0-9.-]+/[a-z0-9/]*" +# .*A57b' "$ADE" || fail "a fixed https address, its final value from A57b"
+  assert_eq "$(sed -n 's/^METRICS_URL="\([^"]*\)".*/\1/p' "$ADE")" https://ade-metrics.fly.dev/v1/day "the collector on Fly"
   local u; u="$(sed -n 's/^METRICS_URL="\([^"]*\)".*/\1/p' "$ADE")"
   hub_at "$T/x/hub"; rec "$HOME/.claude/projects/p/a.jsonl" "$T/x/hub" "$D1" m1 r1 claude-opus-5-5 1 0 0 0; say_yes
   echo "$D2" > "$S"; job ADE_TEST_ALLOW_FILE_URLS=1 ADE_METRICS_URL=https://collector.test/v1/day
