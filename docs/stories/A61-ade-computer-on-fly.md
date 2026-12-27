@@ -13,26 +13,30 @@ Risk: **high**. It spends the person's money, uses their Fly.io account, and run
 
 Tests 1 to 10 are functions in the new `tests/test_computer.sh`. They use a fake `fly` and a local ade-computer repo: no network, no account, no cost.
 
-1. **One command, start to finish** (`first_run_end_to_end`)
+1. **One command, start to finish** (`first_run_end_to_end`, `names_that_are_refused`)
    - Given a person at a terminal, signed in to Fly.io, with no computer yet
    - When they run `ade computer`, give a name, choose an organisation and a region, and type yes
    - Then the launcher's `up <name> --on fly` runs with those choices and the computer is reported ready
    - And the output names the Fly.io account and how to open, stop and remove the computer
-2. **flyctl is a checked download** (`flyctl_is_pinned`)
+   - And a name with `--`, or one of the command's own words (`list`, `rm`, `setup`, ...), is refused before anything runs
+2. **flyctl is a checked download** (`flyctl_is_pinned`, `only_flyctl_itself_runs`)
    - Given neither `fly` nor `flyctl` is installed
    - When the person answers no, or the downloaded bytes do not match the pinned sha256
    - Then nothing is installed and nothing is created
    - And after a yes with matching bytes, flyctl is installed in ade's own folder, with no script piped to a shell
-3. **Only the pinned launcher runs** (`only_the_pinned_driver_runs`)
+   - And another program called `fly`, or one in the current folder, is never used
+3. **Only the pinned launcher runs** (`only_the_pinned_driver_runs`, `the_person_s_git_settings_do_not_reach_the_fetch`)
    - Given the ade-computer tag was moved to other files, or the local copy was changed
    - When any `ade computer` command needs the launcher
    - Then the changed files never run: ade stops, or replaces a changed local copy with the pinned one
-   - And a new computer runs the released image by its pinned digest, not by a tag; an image named in the environment is ignored
-4. **The person signs in themselves** (`the_person_signs_in`)
+   - And a new computer runs the released image by its pinned digest, not by a tag; an image named in the environment is ignored, and so is a `fly`
+   - And the person's git settings neither change the fetched bytes nor run a hook
+4. **The person signs in themselves** (`the_person_signs_in`, `the_other_verbs_sign_in_too`)
    - Given they are not signed in to Fly.io
    - When the guide reaches that step
    - Then Fly's own `fly auth login` runs at their terminal, and ade continues only when Fly names an account
    - And if they do not sign in, the launcher is not asked to create anything
+   - And `open`, `shell`, `stop` and `rm` lead to the same sign-in before they go on
 5. **Organisation and region come from Fly** (`org_and_region_come_from_fly`)
    - Given Fly's own lists of organisations and regions
    - When the guide asks, or `--org` and `--region` are given
@@ -43,12 +47,15 @@ Tests 1 to 10 are functions in the new `tests/test_computer.sh`. They use a fake
    - When the person types anything but yes
    - Then nothing is created, ade says so, exits 1 and never says the computer is ready
    - And ade never passes `--yes` for them
-7. **Safe to run again** (`safe_to_run_again`)
+7. **Safe to run again** (`safe_to_run_again`, `removed_only_when_fly_says_there_is_no_machine`, `ctrl_c_says_what_it_costs`, `a_recorded_computer_keeps_its_place`)
    - Given an earlier run failed part way
    - When the same command is run again
    - Then ade says Fly.io may be charging for what was made, has the launcher remove it after its own question, and starts again
    - And a no to that removal creates nothing more, and a run for a computer that is already up creates nothing
    - And if Fly.io does not confirm the state, ade says the computer may be running and charged for
+   - And a removal starts only when Fly.io itself answers that the app has no Machine; otherwise nothing is removed, and ade names `ade computer rm <name> --forget` and says what it does not delete
+   - And Ctrl-C once something is recorded says that Fly.io may be charging and how to end it
+   - And `--org` or `--region` for a computer that is already recorded is not used, and ade says so
 8. **Only a person at a terminal** (`only_a_person_at_a_terminal`)
    - Given a pipe or an agent session
    - When any `ade computer` command except `list` is run
@@ -58,11 +65,12 @@ Tests 1 to 10 are functions in the new `tests/test_computer.sh`. They use a fake
    - When the person runs `ade computer list`, or `open`, `shell`, `stop` or `rm` with its name
    - Then the pinned launcher does it
    - And `rm <name> --forget`, for a computer already deleted at Fly.io, is passed on; an unknown name or an added `--yes` is refused with exit 2
-10. **Reset keeps the record of a billed computer** (`reset_keeps_the_fly_record`)
+10. **Reset keeps the record of a billed computer** (`reset_keeps_the_fly_record`, `reset_through_a_symlink`)
     - Given a computer on Fly.io is recorded on this machine
     - When the person runs `ade reset` (or `ade uninstall`) and answers yes
     - Then the rest of ade's settings is removed, but the computer's record and desktop password stay
     - And ade says it still costs money and how to remove it, also once ade itself is uninstalled
+    - And the same holds when `~/.config/ade` is a link
 
 ## Boundaries
 
@@ -97,9 +105,14 @@ Assumption: the launcher's own "Type yes" is the only money question, so the per
 
 **Cost.** With default sizes the v0.1.13 launcher printed "about $26.38 per 30 days while the Machine runs, and $1.50/month for the volume" for region ams (seen with the fake `fly`). Its price table is dated 2026-11-22. For a region not in that table it uses another region's price and says it may cost more.
 
+**The git settings change is wider than this story.** `fetch` in `ade` is shared, so every pinned clone (the method, the skills and the others) now ignores the person's line-ending and hook settings too.
+
+**Left to ade-computer** (its Fly driver, not changed here): `rm` can say "removed" while a volume may remain; its state says half-made when a listing fails; its Ctrl-C guard starts after the first creates.
+
 **Unverified.**
 - Nothing ran against a real Fly.io account, so the real output of `fly orgs list --json` is known only from its help text. PC4 also says its real-account check is still open.
 - The pinned flyctl was never started, on macOS (Gatekeeper) or Linux. Two of its four downloads were hashed here (Linux x86_64, macOS arm64); the other two sums come from GitHub.
+- That the real flyctl answers `machine list --json` with an empty list for an app with no Machine, and fails for an app that does not exist: read in flyctl's v0.5.33 source, not seen.
 - Today's Fly price for the region the person picks.
 - Whether `FLY_NO_UPDATE_CHECK` stops the pinned flyctl from updating itself.
 - The image was not started by its digest on Fly.io; only the launcher's acceptance of it was seen, with the fake `fly`.

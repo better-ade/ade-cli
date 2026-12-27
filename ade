@@ -361,10 +361,12 @@ $src" "$@"; }
 
 # fetch <repo> <ref>: a temp checkout of repo at ref; prints its path
 fetch() {
-  local tmp err; tmp="$(mk_tmp)" || die 1 "could not make a temp folder"
+  local tmp err g; tmp="$(mk_tmp)" || die 1 "could not make a temp folder"
+  # the bytes of the tag and nothing of the person's git settings: no line endings changed, no hook run (A61)
+  g=(-c credential.helper= -c core.autocrlf=false -c core.hooksPath=/dev/null)
   # a pinned public repo: a 401 never prompts for a password nor reaches a credential helper (the keychain)
-  if [ -d "$1" ]; then err="$(GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone -q --branch "$2" "$1" "$tmp/src" 2>&1)"
-  else err="$(GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c advice.detachedHead=false clone -q --depth 1 --branch "$2" "$1" "$tmp/src" 2>&1)"; fi \
+  if [ -d "$1" ]; then err="$(GIT_TERMINAL_PROMPT=0 git "${g[@]}" clone -q --template= --branch "$2" "$1" "$tmp/src" 2>&1)"
+  else err="$(GIT_TERMINAL_PROMPT=0 git "${g[@]}" -c advice.detachedHead=false clone -q --template= --depth 1 --branch "$2" "$1" "$tmp/src" 2>&1)"; fi \
     || { rm_tmp "$tmp"; die 1 "could not fetch $1 at $2: $(printf '%s\n' "$err" | tail -1)"; }
   echo "$tmp/src"
 }
@@ -3301,7 +3303,8 @@ EOF
   svcs="$(printf '%s' "$svcs" | grep -v '^$')"; sets="$(printf '%s' "$sets" | grep -v '^$')"; orch="$(printf '%s' "$orch" | grep -v '^$')"
   [ "$keys" = 1 ] && krecs="$(key_records)"
   # A61: the record of a computer on Fly.io is all that says what is being billed, so its folder is never removed here
-  if fly_records; then [ -z "$(find "$CONF_DIR" -mindepth 1 -maxdepth 1 ! -name computers)" ] || conf=1
+  # (find "$CONF_DIR/": with the slash, a ~/.config/ade that is a link is followed)
+  if fly_records; then [ -z "$(find "$CONF_DIR/" -mindepth 1 -maxdepth 1 ! -name computers)" ] || conf=1
     echo "kept: $CONF_DIR/computers (a computer on Fly.io still costs money; ade computer rm <name> removes it)"
     [ "$mode" != uninstall ] || echo "  without ade: delete its app at https://fly.io/dashboard, or install ade again: $REINSTALL"
   elif [ -d "$CONF_DIR" ]; then conf=1; fi
@@ -3380,7 +3383,7 @@ EOF
   fi
   if [ "$conf" = 1 ]; then
     if [ "$rc" != 0 ] || [ "$stopfail" = 1 ]; then echo "kept $CONF_DIR (a step above failed; fix it, then run ade $mode again)"; rc=1
-    else case "$CONF_DIR" in "$HOME"/.config/ade) if fly_records; then find "$CONF_DIR" -mindepth 1 -maxdepth 1 ! -name computers -exec rm -rf -- {} +; else rm -rf -- "$CONF_DIR"; fi && { fly_records && echo "removed what was in $CONF_DIR, but computers" || echo "removed $CONF_DIR"; did="${did}~/.config/ade removed$(fly_records && echo " but computers/"), "; } ;; esac; fi
+    else case "$CONF_DIR" in "$HOME"/.config/ade) if fly_records; then find "$CONF_DIR/" -mindepth 1 -maxdepth 1 ! -name computers -exec rm -rf -- {} +; else rm -rf -- "$CONF_DIR"; fi && { fly_records && echo "removed what was in $CONF_DIR, but computers" || echo "removed $CONF_DIR"; did="${did}~/.config/ade removed$(fly_records && echo " but computers/"), "; } ;; esac; fi
   fi
   if [ -n "$self" ] && [ "$rc" = 0 ]; then
     if rm -f -- "$self"; then did="${did}ade uninstalled, "; else echo "could not remove $self"; rc=1; fi
@@ -9459,7 +9462,6 @@ EOF
   [ "$tg" = 0 ] || shot_tg "$out" "$cap"
 }
 
-# story A29: every command the dispatcher below knows, for ade <cmd> --help and the unknown-command line
 # --- ade computer: a guide that makes an ADE computer on Fly.io (story A61) ----------------------------------------
 # ade-computer's own launcher does the work: ade fetches its four files at a pinned tag, runs them only when their
 # sha256s are the ones below (checked before every run), and never copies their logic. Like node's, these pins take no
@@ -9480,7 +9482,7 @@ FLYCTL_SHA256_LINUX_X86_64="56468699d01cdc278ad5b6269e7f5f74bc0ab63863f96c4c1b8f
 FLYCTL_SHA256_MACOS_ARM64="84b779ff94950c996f39d5978eed7418eab8d127e917168903e54cd5d5e23305"
 FLYCTL_SHA256_MACOS_X86_64="cc07c2f30c2fc7043438f6491be59d850c601a074f4fc3551f438351bae2721e"
 FLYCTL_BIN="$HOME/.local/share/ade/flyctl/$FLYCTL_VERSION/flyctl"
-FLY_BIN=""
+FLY_BIN=""; FLY_WHO=""
 
 # fly_records: true when this machine has a record of a computer on Fly.io (it may be costing money)
 fly_records() { local f; for f in "$CONF_DIR"/computers/*/fly; do [ -f "$f" ] && return 0; done; return 1; }
@@ -9505,15 +9507,20 @@ computer_get() {   # the pinned launcher in COMPUTER_DIR: kept when it still mat
   rm_tmp "${src%/src}"
   rm -rf -- "$COMPUTER_DIR" && mv -- "$new" "$COMPUTER_DIR" && computer_ok "$COMPUTER_DIR" || { rm -rf -- "$new"; die 1 "cannot write $COMPUTER_DIR"; }
 }
-# computer_run <launcher argument>...: checked again here, so nothing but the pinned files ever runs. No image override
-# reaches it from the environment
+# computer_run <launcher argument>...: checked again here, so nothing but the pinned files ever runs. No image and no
+# fly of the environment reaches it: with no flyctl found it gets the path where ade would keep one
 computer_run() {
   computer_ok "$COMPUTER_DIR" || die 1 "$COMPUTER_DIR does not match the sha256s pinned in ade; nothing was run"
-  ( unset ADE_COMPUTER_IMAGE; [ -z "$FLY_BIN" ] || export ADE_COMPUTER_FLY="$FLY_BIN"; exec bash "$COMPUTER_DIR/bin/ade-computer" "$@" )
+  ( unset ADE_COMPUTER_IMAGE; export ADE_COMPUTER_FLY="${FLY_BIN:-$FLYCTL_BIN}"; exec bash "$COMPUTER_DIR/bin/ade-computer" "$@" )
 }
-fly_find() {   # FLY_BIN: the person's own fly or flyctl, else the one ade installed; 1 = none
+# fly_find: FLY_BIN is the person's own flyctl or fly, else the one ade installed; 1 = none. Only a full path counts (never
+# ./fly, which an empty PATH entry gives), and only a program that names its version as flyctl does: others are called fly
+fly_find() {
   local c
-  for c in fly flyctl; do FLY_BIN="$(command -v "$c" 2> /dev/null)" && return 0; done
+  while IFS= read -r c; do
+    case "$c" in /*) ;; *) continue ;; esac
+    case "$(FLY_NO_UPDATE_CHECK=1 "$c" version < /dev/null 2> /dev/null)" in *" v"[0-9]*" Commit: "*) FLY_BIN="$c"; return 0 ;; esac
+  done <<< "$(type -aP flyctl fly 2> /dev/null)"
   if [ -x "$FLYCTL_BIN" ]; then FLY_BIN="$FLYCTL_BIN"; export FLY_NO_UPDATE_CHECK=1; return 0; fi
   FLY_BIN=""; return 1
 }
@@ -9524,20 +9531,36 @@ fly_install() {   # the pinned flyctl, after a yes, as node_install does; no scr
     Linux-aarch64|Linux-arm64) a=Linux_arm64; want="$FLYCTL_SHA256_LINUX_ARM64" ;;
     Darwin-arm64) a=macOS_arm64; want="$FLYCTL_SHA256_MACOS_ARM64" ;;
     Darwin-x86_64) a=macOS_x86_64; want="$FLYCTL_SHA256_MACOS_X86_64" ;;
-    *) die 1 "ade has no flyctl for this computer; install it from https://fly.io/docs/flyctl/install/, then run ade computer again" ;;
+    *) die 1 "ade has no flyctl for this computer; install it from https://fly.io/docs/flyctl/install/, then run the same command again" ;;
   esac
   echo "Fly.io's own tool, flyctl, is not installed. ade downloads flyctl $FLYCTL_VERSION (about 55 MB) from its GitHub"
   echo "release, checks its pinned sha256 and keeps it in $d. No script is run."
-  tty_confirm "Install flyctl now?" || die 1 "flyctl is needed; nothing installed, nothing created"
+  tty_confirm "Install flyctl now?" || die 1 "flyctl is needed; nothing was installed"
   tmp="$(mk_tmp)" || die 1 "could not make a temp folder"
   if ! bun_get "$FLYCTL_DIST/v$FLYCTL_VERSION/flyctl_${FLYCTL_VERSION}_$a.tar.gz" "$tmp/f.tar.gz"; then why="the download did not finish ($(plain "$(tail -1 "$tmp/f.tar.gz.err" 2> /dev/null)"))"
   elif [ "$(sha256_of "$tmp/f.tar.gz" 2> /dev/null)" != "$want" ]; then why="the download does not match its pinned sha256"
   elif ! { mkdir "$tmp/u" && LC_ALL=C tar -xzf "$tmp/f.tar.gz" -C "$tmp/u" --no-same-owner flyctl; } > /dev/null 2>&1; then why="the download could not be unpacked"
   elif ! { mkdir -p "$d" && mv -f -- "$tmp/u/flyctl" "$FLYCTL_BIN" && chmod 755 "$FLYCTL_BIN"; } 2> /dev/null; then why="ade could not write $d"; fi
-  rm_tmp "$tmp"; [ -z "$why" ] || die 1 "flyctl: $why; nothing installed, nothing created"
+  rm_tmp "$tmp"; [ -z "$why" ] || die 1 "flyctl: $why; nothing was installed"
   echo "installed: flyctl $FLYCTL_VERSION"
 }
 fly_who() { local w; w="$("$FLY_BIN" auth whoami < /dev/null 2> /dev/null)" && [ -n "$w" ] && plain "$w"; }
+# fly_ready: flyctl is there and a person is signed in (FLY_WHO). Set-up and the verbs share it, so its words fit them all
+fly_ready() {
+  fly_find || { fly_install; fly_find || die 1 "flyctl is not there after the install"; }
+  FLY_WHO="$(fly_who)" && return 0
+  echo "Sign in to Fly.io (or make an account): fly opens its own page in your browser. ade never sees your password or token."
+  "$FLY_BIN" auth login < /dev/tty || true
+  FLY_WHO="$(fly_who)" || die 1 "not signed in to Fly.io, so ade stopped here. Run the same command again when you are ready"
+}
+# fly_none <name>: true only when Fly.io itself answers that the recorded app has no Machine. The driver says half-made
+# also when its listing fails, and a removal must not start on that
+fly_none() {
+  local app out; app="$(sed -n 's/^app=//p' "$CONF_DIR/computers/$1/fly" | head -1)"
+  matches "$app" "^ade-computer-$1-[0-9a-f]{6}\$" || return 1
+  out="$("$FLY_BIN" machine list --app="$app" --json < /dev/null 2> /dev/null)" || return 1
+  case "$(printf '%s' "$out" | tr -d ' \t\r\n')" in "[]"|null) return 0 ;; esac; return 1
+}
 # fly_choices orgs|regions: one "<code>|<name>" line for each entry of fly's own JSON list that the driver would
 # accept; the names are cleaned, as they are someone else's text. 1 = fly gave no usable list
 fly_choices() {
@@ -9562,8 +9585,14 @@ fly_pick() {   # <orgs|regions> <question> <wanted or "">: CHOICE is one of fly'
   ASK_TTY=1 ask_choice "$2" "" "${rows[@]}" || die 1 "nothing created"
 }
 computer_state() { computer_run list 2> /dev/null | awk -v n="$1" '$1 == n && $3 ~ /^fly:/ { print $2; exit }'; }
+computer_cost() { echo "Fly.io may be charging for $1. Run ade computer $1 to go on, or ade computer rm $1 to remove it."; }
+computer_forget() {   # the way out when the app is not there to remove
+  echo "If its app was never made, or is already deleted: ade computer rm $1 --forget removes only the record and the desktop"
+  echo "password kept here. It deletes nothing at Fly.io: what is still there goes on costing money."
+}
+computer_int() { echo; [ ! -f "$CONF_DIR/computers/$1/fly" ] || computer_cost "$1"; exit 130; }   # Ctrl-C in set-up
 computer_setup() {
-  local u="usage: ade computer [setup] [<name>] [--org <slug>] [--region <code>]" name="" org="" region="" who s rec rc img=()
+  local u="usage: ade computer [setup] [<name>] [--org <slug>] [--region <code>]" name="" org="" region="" s rec rc new=0 img=()
   while [ $# -gt 0 ]; do case "$1" in
     --org) [ $# -ge 2 ] || die 2 "$u"; org="$2"; shift 2 ;;
     --region) [ $# -ge 2 ] || die 2 "$u"; region="$2"; shift 2 ;;
@@ -9577,24 +9606,26 @@ computer_setup() {
   [ -n "$name" ] || { ASK_TTY=1 ask_text "A name for the computer" ade || die 1 "nothing created"; name="$ANSWER"; }
   { matches "$name" '^[a-z0-9]([a-z0-9-]{0,29}[a-z0-9])?$' && case "$name" in *--*) false ;; esac; } ||
     die 2 "a name is 1 to 31 of a-z, 0-9 and -, not starting or ending in - and without --; nothing created"
-  computer_get
-  fly_find || { fly_install; fly_find || die 1 "flyctl is not there after the install; nothing created"; }
-  if ! who="$(fly_who)"; then
-    echo "Sign in to Fly.io (or make an account): fly opens its own page in your browser. ade never sees your password or token."
-    "$FLY_BIN" auth login < /dev/tty || true
-    who="$(fly_who)" || die 1 "not signed in to Fly.io; nothing created. Run ade computer again when you are ready"
-  fi
-  echo "Fly.io account: $who"
+  case "$name" in list|open|shell|stop|rm|setup|help) die 2 "'$name' is ade computer's own word; give the computer another name; nothing created" ;; esac
+  # shellcheck disable=SC2064  # the name now: it is only a-z, 0-9 and -
+  trap "computer_int $name" INT
+  computer_get; fly_ready
+  echo "Fly.io account: $FLY_WHO"
   rec="$CONF_DIR/computers/$name/fly"
   if [ -f "$rec" ]; then
     s="$(computer_state "$name")"; echo "$name is already recorded here (${s:-unknown})"
     if [ "$s" = half-made ]; then
+      if ! fly_none "$name"; then
+        echo "Fly.io could not confirm that $name has no Machine, so nothing was removed. $(computer_cost "$name")"
+        computer_forget "$name"; return 1
+      fi
       echo "An earlier run stopped part way. What it made is removed first (Fly.io may be charging for it), then it is made again."
-      computer_run rm "$name" || exit $?
+      computer_run rm "$name" || { rc=$?; computer_cost "$name"; computer_forget "$name"; return "$rc"; }
       [ ! -e "$rec" ] || { echo "$name is still half made; run ade computer $name again, or ade computer rm $name"; return 1; }
     fi
   fi
-  if [ ! -f "$rec" ]; then
+  if [ -f "$rec" ]; then [ -z "$org$region" ] || echo "--org and --region are only for a new computer; $name stays where it is"
+  else new=1
     fly_pick orgs "Which Fly.io organisation pays for it?" "$org"; org="$CHOICE"
     fly_pick regions "Which region is nearest to you?" "$region"; region="$CHOICE"
     img=(--image "$COMPUTER_IMAGE")   # only for a new one: one that is there keeps its own
@@ -9602,7 +9633,7 @@ computer_setup() {
   # the driver lists what it creates and Fly's price, and asks "Type yes"; ade passes no --yes, ever
   ADE_COMPUTER_FLY_ORG="$org" ADE_COMPUTER_FLY_REGION="$region" computer_run up "$name" --on fly ${img[@]+"${img[@]}"}; rc=$?
   if [ "$rc" != 0 ]; then
-    [ ! -f "$rec" ] || echo "It stopped part way, and Fly.io may be charging for what was made. Run ade computer $name to go on, or ade computer rm $name to remove it."
+    [ ! -f "$rec" ] || { [ "$new" = 0 ] || echo "It stopped part way."; computer_cost "$name"; }
     return "$rc"
   fi
   # a no also ends the driver with 0: only a computer that runs is called ready
@@ -9628,13 +9659,14 @@ cmd_computer() {
       { [ $# = 2 ] || { [ "$v" = rm ] && [ $# = 3 ] && [ "$3" = --forget ]; }; } && matches "$2" '^[a-z0-9][a-z0-9-]*$' || die 2 "usage: ade computer $v <name>$([ "$v" != rm ] || echo " [--forget]")"
       tty_ready "computer $v"
       [ -f "$CONF_DIR/computers/$2/fly" ] || die 2 "no computer $2 on Fly.io is recorded here (ade computer list)"
-      computer_get; fly_find || fly_install; [ -n "$FLY_BIN" ] || fly_find; computer_run "$@" ||
+      computer_get; fly_ready; computer_run "$@" ||
         { rc=$?; echo "(where it says ade-computer, type ade computer)"; return "$rc"; } ;;
-    setup) [ $# = 0 ] || shift; computer_setup "$@" ;;
-    *) computer_setup "$@" ;;
+    *) [ "$v" != setup ] || [ $# = 0 ] || shift
+      computer_setup "$@"; rc=$?; trap - INT; return "$rc" ;;
   esac
 }
 
+# story A29: every command the dispatcher below knows, for ade <cmd> --help and the unknown-command line
 ADE_COMMANDS="setup work status project hub claude home ui dash web files view docs shot keys chat dispatch notify method
 models roles doctor sync context prompt agent-run orchestrator clean reset uninstall update restore init agent skills connect
 open metrics version help install computer"
