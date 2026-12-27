@@ -90,7 +90,7 @@ org_and_region_come_from_fly() {   # AC5
   run 'yes\n' demo --org acme --region old; assert_eq "$?" 2 "a region fly has retired"; none_made demo "bad region"
 }
 nothing_before_the_yes() {   # AC6
-  fixture; run '1\n1\nno\n' demo; assert_eq "$?" 1 "a no"; none_made demo "a no"
+  fixture; run '1\n1\nno\n' demo; assert_eq "$?" 1 "a no"; none_made demo "a no"; assert_contains "$T/out" "nothing was created, so nothing is charged" "says so"
   assert_contains "$T/out" "it costs about" "the price is shown"; assert_not_contains "$T/out" "is ready" "never called ready"
   assert_not_contains "$LOG" "--yes" "ade never answers for the person"
 }
@@ -105,8 +105,8 @@ only_a_person_at_a_terminal() {   # AC8
   fixture
   for v in "demo" "rm demo" "open demo" "stop demo" "shell demo"; do
     # shellcheck disable=SC2086
-    printf 'yes\n' | bash "$AC" computer $v > "$T/out" 2>&1; assert_eq "$?" 2 "a pipe: $v"
-    export CLAUDECODE=1; run 'yes\n' $v; assert_eq "$?" 2 "an agent session: $v"; unset CLAUDECODE
+    printf 'yes\n' | bash "$AC" computer $v > "$T/out" 2>&1; assert_eq "$?" 2 "a pipe: $v"; assert_contains "$T/out" "asks a person at a terminal" "why, a pipe: $v"
+    export CLAUDECODE=1; run 'yes\n' $v; assert_eq "$?" 2 "an agent session: $v"; unset CLAUDECODE; assert_contains "$T/out" "asks a person at a terminal" "why, an agent: $v"
   done
   assert_eq "$(cat "$LOG")" "" "no fly and no driver call"; [ ! -e "$HOME/.local/share/ade/computer" ] || fail "nothing fetched"
 }
