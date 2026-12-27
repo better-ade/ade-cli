@@ -4,6 +4,8 @@
 
 - `ade prompt share` and `ade prompt load`: hand a prompt to another person by paste or file, through the hub's
   `bin/prompt`. A hub without that script is told to update.
+- `ade computer` makes an ADE computer on Fly.io, step by step: it shows what is made and the price, and asks first.
+- `ade reset` and `ade uninstall` keep the record of a computer on Fly.io, which still costs money.
 
 ## 0.2.26
 
