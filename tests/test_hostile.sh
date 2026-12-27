@@ -51,6 +51,7 @@ table() {
     update) echo "R|update X" ;;
     metrics) echo "R|metrics X" ;;
     install) echo "R|install X" ;;
+    computer) echo "R|computer X"; echo "R|computer rm X"; echo "R|computer ok --org X"; echo "R|computer ok --region X" ;;
     restore) echo "R|restore X"; echo "S|restore --label X" ;;
     connect) echo "R|connect X"; echo "R|connect status X"; echo "R|connect disconnect X" ;;
     reset) echo "R|reset X"; echo "R|reset --hub X"; echo "R|reset --keys --hub X" ;;
