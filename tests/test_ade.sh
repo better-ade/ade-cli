@@ -95,7 +95,7 @@ install_and_version() {   # AC10
   [ -x "$T/prefix/bin/ade" ] || fail "ade installed into the prefix"
   assert_eq "$(cd "$T" && "$T/prefix/bin/ade" version)" "ade $(cat "$REPO/VERSION")" "installed version"
   assert_eq "$(bash "$ADE" version)" "ade $(cat "$REPO/VERSION")" "repo version"
-  bash "$ADE" help > "$T/out"; for c in work status dispatch notify chat method keys models roles doctor sync context agent-run orchestrator hub claude setup ui dash init agent skills open version help; do
+  bash "$ADE" help > "$T/out"; for c in work status dispatch notify chat method keys models roles doctor sync context prompt agent-run orchestrator hub claude setup ui dash init agent skills open version help; do
     grep -qE "^  $c( |$)" "$T/out" || fail "help lists $c"; done
 }
 
@@ -309,10 +309,10 @@ no_hub_lists_known_hubs() {   # AC8
 
 help_reaches_hub_script() {   # A29 fix round: a command that hands off to a hub script keeps the script's own help
   fresh; make_hub "$T/hub" hub
-  for s in dispatch notify method models roles sync context chat agent doctor; do
+  for s in dispatch notify method models roles sync context prompt chat agent doctor; do
     printf '#!/bin/bash\necho "own help of bin/%s: $*"\n' "$s" > "$T/hub/bin/$s"; chmod +x "$T/hub/bin/$s"
   done
-  for c in dispatch notify method models roles sync context chat agent-run doctor; do
+  for c in dispatch notify method models roles sync context prompt chat agent-run doctor; do
     s="$c"; [ "$c" = agent-run ] && s=agent
     for f in --help -h; do
       ADE_HUB="$T/hub" bash "$ADE" "$c" "$f" > "$T/o" 2>&1; assert_eq "$?" 0 "$c $f in a hub: exit 0"

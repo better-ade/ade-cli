@@ -109,6 +109,12 @@ script's exit code unchanged. A hub is a folder with `bin/lib.sh` and `hub.conf`
 - `--clone` (not `--no-github`): `gh repo create <name> --private --source . --remote origin --push` in the hub, after
   it is saved as the default; failures use the `repo-*` kinds. Share and handover keep the source's `origin`.
 
+## `ade prompt` and the hub (PS1; ade-brain `.ade/context/prompt-share.md`)
+- `ade prompt share [file]` and `ade prompt load [--save <name>] [file]` run the hub's `bin/prompt` with the arguments as
+  typed, in the caller's folder, with its stdin, stdout, stderr and exit code (1 refused, 2 usage). `ade` reads no byte
+  of the text: every check (key shapes, cleaning, the agent-session refusal of `load`) is the script's.
+- A hub without `bin/prompt` gets "this hub has no bin/prompt; update it" (exit 2).
+
 ## Install (A3)
 - `install.sh` piped from curl reads `main/VERSION` and downloads `ade` from the tag `v<VERSION>`; release tags are
   `vX.Y.Z` (the org release workflow).

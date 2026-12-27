@@ -182,6 +182,7 @@ Hub commands (run the hub's bin/ scripts):
   doctor      check the hub's health (bin/doctor)
   sync        sync the hub (bin/sync)
   context     the hub's context store (bin/context)
+  prompt      share a prompt as a block, or read one someone sent you (bin/prompt)
   agent-run   run an agent (bin/agent)
 
 Orchestrators (one per hub, run by the hub's bin/chat):
@@ -9454,7 +9455,7 @@ EOF
 
 # story A29: every command the dispatcher below knows, for ade <cmd> --help and the unknown-command line
 ADE_COMMANDS="setup work status project hub claude home ui dash web files view docs shot keys chat dispatch notify method
-models roles doctor sync context agent-run orchestrator clean reset uninstall update restore init agent skills connect
+models roles doctor sync context prompt agent-run orchestrator clean reset uninstall update restore init agent skills connect
 open metrics version help install"
 is_command() { case "$1" in ""|*[!a-z-]*) return 1 ;; esac; case " $ADE_COMMANDS " in *[[:space:]]"$1"[[:space:]]*) return 0 ;; esac; return 1; }
 # edit_distance <a> <b>: the Levenshtein distance (short words only)
@@ -9506,7 +9507,7 @@ help_asked() {
 }
 # hub_script_of <cmd>: the hub bin/ script a command hands off to (its own --help is the script's), else nothing
 hub_script_of() {
-  case "$1" in dispatch|notify|method|models|roles|sync|context|chat|doctor) printf '%s' "$1" ;; agent-run) printf agent ;; esac
+  case "$1" in dispatch|notify|method|models|roles|sync|context|prompt|chat|doctor) printf '%s' "$1" ;; agent-run) printf agent ;; esac
 }
 # command_help <cmd>: that command's own entry from ade help (project and shot keep their fuller help)
 command_help() {
@@ -9549,7 +9550,7 @@ case "$cmd" in
       h="$(find_hub)" || exit $?; hub_run "$h" chat "$@" || exit $?; record_channel "$h" "$2"; exit 0; fi
     run_hub chat "$@" ;;
   keys) cmd_keys "$@" ;;
-  dispatch|notify|method|models|roles|sync|context) run_hub "$cmd" "$@" ;;
+  dispatch|notify|method|models|roles|sync|context|prompt) run_hub "$cmd" "$@" ;;
   doctor) tools_report; run_hub doctor "$@" ;;
   files) cmd_files "$@" ;;
   view) cmd_view "$@" ;;

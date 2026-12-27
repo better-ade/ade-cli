@@ -1,6 +1,7 @@
 #!/bin/bash
 # story A3: `ade hub new|list|use`, `ade` alone, and the curl install. Fake gh, local template repo, fake bin/init.
 # story I3: `ade hub import`, against a local fake hub (bin/setup and bin/adopt log their calls).
+# story PS1 part B: `ade prompt` routes to the hub's bin/prompt (a fake that shows what it got).
 . "$(dirname "$0")/helpers.sh"
 
 # a local hub template: bin/lib.sh and a bin/init that writes hub.conf and logs where it ran
@@ -226,6 +227,50 @@ import_documented() {   # I3 AC5
   assert_contains "$REPO/README.md" "ade hub import" "README"; assert_contains "$REPO/CHANGELOG.md" "ade hub import" "CHANGELOG"
 }
 
-ALL="hub_new_one_next hub_new_conf_local new_with_github public_and_dir no_github refusals_create_nothing bare_ade list_and_use curl_install import_modes import_ask_and_refusals import_github import_old_or_not_hub import_documented"
+# a hub whose bin/prompt prints the hub it was given, each argument and its stdin, then exits $PROMPT_RC
+make_prompt_hub() {
+  make_hub "$T/hub" hub; export ADE_HUB="$T/hub"
+  cat > "$T/hub/bin/prompt" <<'STUB'
+#!/bin/bash
+case "$*" in --help|-h) echo "usage: bin/prompt share [file]"; exit 0 ;; esac
+echo "hub=$HUB"; echo "pwd=$PWD"; echo "agent=${CLAUDECODE:-}"; for a in "$@"; do echo "arg:$a"; done
+cat; echo "on stderr" >&2; exit "${PROMPT_RC:-0}"
+STUB
+  chmod +x "$T/hub/bin/prompt"
+}
+prompt_routes() {   # PS1 AC13
+  fresh; make_prompt_hub; export HUB="$T/stale"
+  local a
+  for a in "share f" "load f" "load --save my-name a b"; do
+    # shellcheck disable=SC2086  # the words split on purpose
+    bash "$ADE" prompt $a < /dev/null > "$T/o" 2> "$T/e"; assert_eq "$?" 0 "$a: exit 0"
+    # shellcheck disable=SC2086
+    HUB="$T/hub" "$T/hub/bin/prompt" $a < /dev/null > "$T/want" 2> /dev/null
+    cmp -s "$T/o" "$T/want" || { diff "$T/want" "$T/o"; fail "$a: stdout unchanged"; }
+    assert_eq "$(cat "$T/e")" "on stderr" "$a: stderr is the script's"
+  done
+  # from another folder, in an agent session: the folder and the variable load's refusal reads both reach the script
+  mkdir -p "$T/else"; printf 'one\n  two $(x)\tthree' | ( cd "$T/else" && CLAUDECODE=1 bash "$ADE" prompt load > "$T/o" 2> /dev/null )
+  printf 'hub=%s\npwd=%s\nagent=1\narg:load\none\n  two $(x)\tthree' "$T/hub" "$T/else" > "$T/want"
+  cmp -s "$T/o" "$T/want" || { diff "$T/want" "$T/o"; fail "stdin reaches the script byte for byte"; }
+  for a in 1 2; do
+    PROMPT_RC=$a bash "$ADE" prompt share f < /dev/null > /dev/null 2>&1; assert_eq "$?" "$a" "exit $a returned"
+  done
+}
+prompt_help_and_old_hub() {   # PS1 AC14
+  fresh; make_prompt_hub
+  bash "$ADE" help > "$T/o"; assert_contains "$T/o" "  prompt      share a prompt as a block, or read one someone sent you (bin/prompt)" "ade help lists prompt"
+  bash "$ADE" prompt --help > "$T/o" 2>&1; assert_eq "$?" 0 "--help: exit 0"
+  assert_contains "$T/o" "usage: bin/prompt share [file]" "the script's usage"
+  rm "$T/hub/bin/prompt"
+  bash "$ADE" prompt load f < /dev/null > "$T/o" 2> "$T/e"; assert_eq "$?" 2 "old hub: exit 2"
+  assert_eq "$(cat "$T/e")" "ade: this hub has no bin/prompt; update it" "old hub: one line"
+  assert_eq "$(cat "$T/o")" "" "old hub: nothing on stdout"
+  bash "$ADE" prompt --help > "$T/o" 2>&1; assert_eq "$?" 0 "old hub --help: exit 0"
+  assert_contains "$T/o" "  prompt " "old hub --help: ade's entry"
+  assert_contains "$REPO/README.md" "ade prompt share" "README"; assert_contains "$REPO/CHANGELOG.md" "ade prompt" "CHANGELOG"
+}
+
+ALL="hub_new_one_next hub_new_conf_local new_with_github public_and_dir no_github refusals_create_nothing bare_ade list_and_use curl_install import_modes import_ask_and_refusals import_github import_old_or_not_hub import_documented prompt_routes prompt_help_and_old_hub"
 for t in ${1:-$ALL}; do ( $t ) || exit 1; done
 echo ok
