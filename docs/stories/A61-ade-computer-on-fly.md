@@ -107,7 +107,7 @@ Assumption: the launcher's own "Type yes" is the only money question, so the per
 
 **The git settings change is wider than this story.** `fetch` in `ade` is shared, so every pinned clone (the method, the skills and the others) now ignores the person's line-ending and hook settings too.
 
-**Left to ade-computer** (its Fly driver, not changed here): `rm` can say "removed" while a volume may remain; its state says half-made when a listing fails; its Ctrl-C guard starts after the first creates.
+**Left to ade-computer** (its Fly driver, not changed here), as seen in v0.1.13: `rm` could say "removed" while a volume may remain; its state said half-made when a listing failed; its Ctrl-C guard started after the first creates. v0.1.14 changes all three: `rm` stops when it cannot list the volumes, a failed listing is `unknown`, and the guard starts before the app is made.
 
 **Unverified.**
 - Nothing ran against a real Fly.io account, so the real output of `fly orgs list --json` is known only from its help text. PC4 also says its real-account check is still open.
@@ -122,6 +122,7 @@ Assumption: the launcher's own "Type yes" is the only money question, so the per
 
 Decision (owner, 2026-12-27, "yes please"): build on a local branch, with these answers.
 Decision: pin ade-computer v0.1.13 now; move the pin later.
+Moved 2026-12-28 to v0.1.14 (`3f99b3c`), image `sha256:2746f705b34c…` as ghcr.io gave it for tag 0.1.14. The v0.1.13 references and figures above are what was read while writing. On `unknown`, set-up lets the driver speak, removes nothing and names `rm <name> --forget` (criterion 7). v0.1.14's `upgrade` and `backup` stay out of scope.
 Decision: when flyctl is missing, use the pinned download on both macOS and Linux.
 Decision: the reset fix (criterion 10) stays in this story.
 Decision: the guide does not ask about size; it uses the launcher's defaults (2 shared CPUs, 4 GB, 10 GB disk).
