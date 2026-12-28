@@ -159,6 +159,11 @@ names_that_are_refused() {   # AC1
   for v in list open shell stop rm setup help; do run '' setup $v; assert_eq "$?" 2 "$v"; assert_contains "$T/out" "ade computer's own word" "why: $v"; done
   run 'open\n'; assert_eq "$?" 2 "typed at the question"; assert_eq "$(cat "$LOG")" "" "no fly and no driver call"
 }
+an_unfinished_upgrade_is_never_told_to_rm() {   # its home volume is what the upgrade kept; rm deletes it
+  fixture; run '1\n1\nyes\n' demo || fail "made"; echo upgrading=img >> "$HOME/.config/ade/computers/demo/fly"; touch "$T/up_fails"
+  run '' demo; assert_eq "$?" 1 "up fails"; assert_contains "$T/out" "may be charging" "the cost"
+  assert_not_contains "$T/out" "computer rm" "rm is not named"; assert_contains "$T/out" "ade-computer upgrade demo finishes it" "how to go on"
+}
 only_a_person_at_a_terminal() {   # AC8
   fixture
   for v in "demo" "rm demo" "open demo" "stop demo" "shell demo"; do
@@ -197,5 +202,5 @@ reset_through_a_symlink() {   # AC10
 first_run_end_to_end; names_that_are_refused; flyctl_is_pinned; only_flyctl_itself_runs; only_the_pinned_driver_runs
 the_person_s_git_settings_do_not_reach_the_fetch; the_person_signs_in; the_other_verbs_sign_in_too; org_and_region_come_from_fly
 nothing_before_the_yes; safe_to_run_again; removed_only_when_fly_says_there_is_no_machine; ctrl_c_says_what_it_costs
-a_recorded_computer_keeps_its_place; only_a_person_at_a_terminal; the_other_verbs_reach_the_driver; reset_keeps_the_fly_record; reset_through_a_symlink
+a_recorded_computer_keeps_its_place; an_unfinished_upgrade_is_never_told_to_rm; only_a_person_at_a_terminal; the_other_verbs_reach_the_driver; reset_keeps_the_fly_record; reset_through_a_symlink
 echo ok

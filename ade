@@ -9585,7 +9585,11 @@ fly_pick() {   # <orgs|regions> <question> <wanted or "">: CHOICE is one of fly'
   ASK_TTY=1 ask_choice "$2" "" "${rows[@]}" || die 1 "nothing created"
 }
 computer_state() { computer_run list 2> /dev/null | awk -v n="$1" '$1 == n && $3 ~ /^fly:/ { print $2; exit }'; }
-computer_cost() { echo "Fly.io may be charging for $1. Run ade computer $1 to go on, or ade computer rm $1 to remove it."; }
+computer_cost() {   # rm is not named after an upgrade that stopped: it would delete the home volume the upgrade kept
+  if grep -q '^upgrading=' "$CONF_DIR/computers/$1/fly" 2> /dev/null; then
+    echo "Fly.io may be charging for $1. Its upgrade did not finish and its home volume is kept: ade-computer upgrade $1 finishes it."
+  else echo "Fly.io may be charging for $1. Run ade computer $1 to go on, or ade computer rm $1 to remove it."; fi
+}
 computer_forget() {   # the way out when the app is not there to remove
   echo "If its app was never made, or is already deleted: ade computer rm $1 --forget removes only the record and the desktop"
   echo "password kept here. It deletes nothing at Fly.io: what is still there goes on costing money."
