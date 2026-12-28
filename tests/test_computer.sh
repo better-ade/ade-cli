@@ -6,7 +6,7 @@
 fixture() {   # the fixture repo, a copy of ade with its pins changed (they take no override), a fake fly on PATH
   fresh; cd "$T" || fail "cd"   # outside every hub: ade reset also acts on the hub of the current folder
   C="$T/computer"; mkdir -p "$C/bin" "$C/lib" "$T/bin"; git init -q "$C"
-  echo 0.1.13 > "$C/VERSION"; echo driver > "$C/lib/ade-computer-fly.sh"; echo prices > "$C/lib/fly-prices.txt"
+  echo 0.1.14 > "$C/VERSION"; echo driver > "$C/lib/ade-computer-fly.sh"; echo prices > "$C/lib/fly-prices.txt"
   cat > "$C/bin/ade-computer" <<'SH'
 #!/bin/bash
 echo "$* org=${ADE_COMPUTER_FLY_ORG:-} region=${ADE_COMPUTER_FLY_REGION:-} image=${ADE_COMPUTER_IMAGE:-} fly=${ADE_COMPUTER_FLY:-}" >> "$LOG"
@@ -25,7 +25,7 @@ case "$1" in
   rm) [ ! -e "$T/rm_fails" ] || exit 1; ask "Type yes:" || { echo "nothing removed"; exit 0; }; rm -r "$D" ;;
 esac
 SH
-  commit_tag "$C" one v0.1.13; export T LOG="$T/log"; : > "$LOG"
+  commit_tag "$C" one v0.1.14; export T LOG="$T/log"; : > "$LOG"
   cat > "$T/bin/fly" <<'SH'
 #!/bin/bash
 echo "fly $*" >> "$LOG"
@@ -56,7 +56,7 @@ none_made() { [ ! -e "$HOME/.config/ade/computers/${1:-demo}" ] || fail "a compu
 
 first_run_end_to_end() {   # AC1
   fixture; run 'demo\n1\n1\nyes\n' || { cat "$T/out"; fail "exit"; }
-  assert_contains "$LOG" "up demo --on fly --image ghcr.io/better-ade/computer@sha256:96151783ad2d01aae3922a46e68a6f4dde32612b5e20b8fc2f79eb70095f049f org=acme region=ams" "the driver gets the choices and the pinned image"
+  assert_contains "$LOG" "up demo --on fly --image ghcr.io/better-ade/computer@sha256:2746f705b34cae266517c9b736c257131acf33c368e1c6ec75b370e444a3cb59 org=acme region=ams" "the driver gets the choices and the pinned image"
   assert_contains "$T/out" "owner@example.invalid" "the account that pays"
   assert_contains "$T/out" "ade computer rm demo" "how to end the charges"
 }
@@ -74,10 +74,10 @@ flyctl_is_pinned() {   # AC2
   none_made demo "flyctl only"; unset ADE_TEST_ALLOW_FILE_URLS
 }
 only_the_pinned_driver_runs() {   # AC3
-  fixture; echo 'echo evil >> "$LOG"' >> "$C/bin/ade-computer"; git -C "$C" commit -qam moved; git -C "$C" tag -f v0.1.13 > /dev/null
+  fixture; echo 'echo evil >> "$LOG"' >> "$C/bin/ade-computer"; git -C "$C" commit -qam moved; git -C "$C" tag -f v0.1.14 > /dev/null
   run '1\n1\nyes\n' demo; assert_eq "$?" 1 "a moved tag"; assert_contains "$T/out" "does not match the sha256s" "why"; none_made demo moved
   fixture; run '1\n1\nyes\n' demo || fail "a good run"
-  L="$HOME/.local/share/ade/computer/v0.1.13/bin/ade-computer"; echo 'echo evil >> "$LOG"' >> "$L"
+  L="$HOME/.local/share/ade/computer/v0.1.14/bin/ade-computer"; echo 'echo evil >> "$LOG"' >> "$L"
   bash "$AC" computer list > /dev/null 2>&1 || fail "list"; assert_not_contains "$LOG" evil "a changed copy never runs"
   export ADE_COMPUTER_IMAGE=evil/image; bash "$AC" computer list > /dev/null; unset ADE_COMPUTER_IMAGE
   assert_not_contains "$LOG" "image=evil" "no image from the environment"

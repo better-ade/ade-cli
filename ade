@@ -9467,13 +9467,13 @@ EOF
 # sha256s are the ones below (checked before every run), and never copies their logic. Like node's, these pins take no
 # environment override: this command spends money. Update the tag, the four sums and the image together.
 COMPUTER_REPO="https://github.com/better-ade/ade-computer"
-COMPUTER_TAG="v0.1.13"
-COMPUTER_SHA256="976e7492a0ab4e0e742f1c8af5c345fde0d450bfb22c01b0e40c4cf80a42cd10  VERSION
-d35073972e33b5b7bc27eb4bddbcdda036a12a8c8b7344b41077beb284a3ea5d  bin/ade-computer
-fc74f370e73c906113f9ff9bf00e0aa050d731734731c33ff60d05b634a6feaa  lib/ade-computer-fly.sh
-9dcdcd6c184dec86d4d8670a0f02721f23683eec43260e6fcfface385a65ead1  lib/fly-prices.txt"
-# the image that release runs, by digest: a tag can be moved. ghcr.io gave this digest for 0.1.13 on 2026-12-27
-COMPUTER_IMAGE="ghcr.io/better-ade/computer@sha256:96151783ad2d01aae3922a46e68a6f4dde32612b5e20b8fc2f79eb70095f049f"
+COMPUTER_TAG="v0.1.14"
+COMPUTER_SHA256="9940d4b5219de8404015bc18af844c88d7e9e9105682a5d47b1d369d027dbd25  VERSION
+0f7662afdfff131247e3de10836103369b15cbaee1da3b5dbae69ddb79a57821  bin/ade-computer
+efefc45cbb26f70e358cc10c71de825b7d17f4ede47a1dc626fd2f8e13cf4e9b  lib/ade-computer-fly.sh
+5a18c7bd3ca55537852217a6020f587a7493f07796d56aeb79030531210e2188  lib/fly-prices.txt"
+# the image that release runs, by digest: a tag can be moved. ghcr.io gave this digest for 0.1.14 on 2026-12-28
+COMPUTER_IMAGE="ghcr.io/better-ade/computer@sha256:2746f705b34cae266517c9b736c257131acf33c368e1c6ec75b370e444a3cb59"
 COMPUTER_DIR="$HOME/.local/share/ade/computer/$COMPUTER_TAG"
 FLYCTL_DIST="https://github.com/superfly/flyctl/releases/download"
 FLYCTL_VERSION="0.5.33"
