@@ -14,8 +14,9 @@ D="$HOME/.config/ade/computers/$2"
 ask() { printf '%s ' "$1" > /dev/tty; read -r a < /dev/tty; [ "$a" = yes ]; }
 case "$1" in
   list) [ ! -e "$T/no_state" ] || { echo "demo unknown fly:ams - - -"; exit 0; }
-    for f in "$HOME"/.config/ade/computers/*/fly; do echo "$(basename "$(dirname "$f")") $(cat "$(dirname "$f")/state") fly:ams - - -"; done ;;
-  up) [ -f "$D/fly" ] && { [ ! -e "$T/up_fails" ] || exit 1; echo "$2 is already running"; exit 0; }
+    for f in "$HOME"/.config/ade/computers/*/fly; do s="$(cat "$(dirname "$f")/state")"; [ ! -e "$T/list_fails" ] || s=unknown   # as the 0.1.14 driver
+      echo "$(basename "$(dirname "$f")") $s fly:ams - - -"; done ;;
+  up) [ -f "$D/fly" ] && { [ ! -e "$T/up_fails" ] && [ ! -e "$T/list_fails" ] || exit 1; echo "$2 is already running"; exit 0; }
     echo "creates an app, a Machine and a volume; it costs about \$25.40 per 30 days"
     ask "Create them? Type yes:" || { echo "nothing created"; exit 0; }
     mkdir -p "$D"; echo "app=ade-computer-$2-0a1b2c" > "$D/fly"; echo secret > "$D/password"; echo half-made > "$D/state"

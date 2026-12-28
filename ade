@@ -9553,8 +9553,8 @@ fly_ready() {
   "$FLY_BIN" auth login < /dev/tty || true
   FLY_WHO="$(fly_who)" || die 1 "not signed in to Fly.io, so ade stopped here. Run the same command again when you are ready"
 }
-# fly_none <name>: true only when Fly.io itself answers that the recorded app has no Machine. The driver says half-made
-# also when its listing fails, and a removal must not start on that
+# fly_none <name>: true only when Fly.io itself answers that the recorded app has no Machine. It is asked again after the
+# driver's half-made, as a removal must not start without that answer (a listing that fails is the driver's unknown)
 fly_none() {
   local app out; app="$(sed -n 's/^app=//p' "$CONF_DIR/computers/$1/fly" | head -1)"
   matches "$app" "^ade-computer-$1-[0-9a-f]{6}\$" || return 1
@@ -9592,7 +9592,7 @@ computer_forget() {   # the way out when the app is not there to remove
 }
 computer_int() { echo; [ ! -f "$CONF_DIR/computers/$1/fly" ] || computer_cost "$1"; exit 130; }   # Ctrl-C in set-up
 computer_setup() {
-  local u="usage: ade computer [setup] [<name>] [--org <slug>] [--region <code>]" name="" org="" region="" s rec rc new=0 img=()
+  local u="usage: ade computer [setup] [<name>] [--org <slug>] [--region <code>]" name="" org="" region="" s="" rec rc new=0 img=()
   while [ $# -gt 0 ]; do case "$1" in
     --org) [ $# -ge 2 ] || die 2 "$u"; org="$2"; shift 2 ;;
     --region) [ $# -ge 2 ] || die 2 "$u"; region="$2"; shift 2 ;;
@@ -9633,7 +9633,9 @@ computer_setup() {
   # the driver lists what it creates and Fly's price, and asks "Type yes"; ade passes no --yes, ever
   ADE_COMPUTER_FLY_ORG="$org" ADE_COMPUTER_FLY_REGION="$region" computer_run up "$name" --on fly ${img[@]+"${img[@]}"}; rc=$?
   if [ "$rc" != 0 ]; then
-    [ ! -f "$rec" ] || { [ "$new" = 0 ] || echo "It stopped part way."; computer_cost "$name"; }
+    [ ! -f "$rec" ] || { [ "$new" = 0 ] || echo "It stopped part way."; computer_cost "$name"
+      # recorded, and Fly.io did not show it (its app may never have been made): the driver removes nothing then
+      [ "$s" != unknown ] || { echo "Fly.io could not confirm the state of $name, so nothing was removed."; computer_forget "$name"; }; }
     return "$rc"
   fi
   # a no also ends the driver with 0: only a computer that runs is called ready
