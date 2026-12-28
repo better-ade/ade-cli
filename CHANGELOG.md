@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.27
 
 - `ade prompt share` and `ade prompt load`: hand a prompt to another person by paste or file, through the hub's
   `bin/prompt`. A hub without that script is told to update.
