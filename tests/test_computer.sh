@@ -193,6 +193,18 @@ reset_keeps_the_fly_record() {   # AC10
   pty_run 'y\n' "$T/prefix/bin/ade" uninstall > "$T/out" 2>&1 || { cat "$T/out"; fail "uninstall"; }
   [ -f "$HOME/.config/ade/computers/demo/fly" ] || fail "uninstall keeps the record"; assert_contains "$T/out" "fly.io/dashboard" "the way without ade"
 }
+reset_never_names_rm_after_an_unfinished_upgrade() {   # AC10: reset and uninstall must not suggest what deletes the kept home volume
+  fixture; run '1\n1\nyes\n' demo || fail "made"; echo upgrading=img >> "$HOME/.config/ade/computers/demo/fly"; echo x > "$HOME/.config/ade/hubs"
+  mkdir "$HOME/.config/ade/computers/other"; echo app=x > "$HOME/.config/ade/computers/other/fly"
+  pty_run 'y\n' bash "$AC" reset > "$T/out" 2>&1 || { cat "$T/out"; fail "reset"; }
+  assert_contains "$T/out" "still costs money" "the cost, reset"; assert_not_contains "$T/out" "computer rm <name>" "no general rm hint, reset"
+  assert_contains "$T/out" "ade-computer upgrade demo finishes it" "how to go on, reset"
+  assert_contains "$T/out" "ade computer rm other" "a healthy computer keeps its way out"; assert_not_contains "$T/out" "computer rm demo" "never the unfinished one"
+  echo x > "$HOME/.config/ade/hubs"; bash "$REPO/install.sh" "$T/prefix" > /dev/null; sed 's/^ADE_VERSION=.*/ADE_VERSION=test/' "$AC" > "$T/prefix/bin/ade"
+  pty_run 'y\n' "$T/prefix/bin/ade" uninstall > "$T/out" 2>&1 || { cat "$T/out"; fail "uninstall"; }
+  assert_contains "$T/out" "still costs money" "the cost, uninstall"; assert_not_contains "$T/out" "computer rm demo" "never the unfinished one, uninstall"; assert_not_contains "$T/out" "computer rm <name>" "no general rm hint, uninstall"
+  assert_contains "$T/out" "ade-computer upgrade demo finishes it" "how to go on, uninstall"
+}
 reset_through_a_symlink() {   # AC10
   fixture; run '1\n1\nyes\n' demo || fail "made"; mv "$HOME/.config/ade" "$T/conf"; ln -s "$T/conf" "$HOME/.config/ade"; echo x > "$T/conf/hubs"
   pty_run 'y\n' bash "$AC" reset > "$T/out" 2>&1 || { cat "$T/out"; fail "reset"; }
@@ -202,5 +214,5 @@ reset_through_a_symlink() {   # AC10
 first_run_end_to_end; names_that_are_refused; flyctl_is_pinned; only_flyctl_itself_runs; only_the_pinned_driver_runs
 the_person_s_git_settings_do_not_reach_the_fetch; the_person_signs_in; the_other_verbs_sign_in_too; org_and_region_come_from_fly
 nothing_before_the_yes; safe_to_run_again; removed_only_when_fly_says_there_is_no_machine; ctrl_c_says_what_it_costs
-a_recorded_computer_keeps_its_place; an_unfinished_upgrade_is_never_told_to_rm; only_a_person_at_a_terminal; the_other_verbs_reach_the_driver; reset_keeps_the_fly_record; reset_through_a_symlink
+a_recorded_computer_keeps_its_place; an_unfinished_upgrade_is_never_told_to_rm; only_a_person_at_a_terminal; the_other_verbs_reach_the_driver; reset_keeps_the_fly_record; reset_never_names_rm_after_an_unfinished_upgrade; reset_through_a_symlink
 echo ok

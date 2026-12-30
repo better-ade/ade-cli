@@ -3305,7 +3305,9 @@ EOF
   # A61: the record of a computer on Fly.io is all that says what is being billed, so its folder is never removed here
   # (find "$CONF_DIR/": with the slash, a ~/.config/ade that is a link is followed)
   if fly_records; then [ -z "$(find "$CONF_DIR/" -mindepth 1 -maxdepth 1 ! -name computers)" ] || conf=1
-    echo "kept: $CONF_DIR/computers (a computer on Fly.io still costs money; ade computer rm <name> removes it)"
+    if ! grep -qs '^upgrading=' "$CONF_DIR"/computers/*/fly; then echo "kept: $CONF_DIR/computers (a computer on Fly.io still costs money; ade computer rm <name> removes it)"
+    else echo "kept: $CONF_DIR/computers (a computer on Fly.io still costs money)"   # no general rm hint: see computer_cost
+      for f in "$CONF_DIR"/computers/*/fly; do [ -f "$f" ] || continue; n="${f%/fly}"; computer_cost "${n##*/}"; done; fi
     [ "$mode" != uninstall ] || echo "  without ade: delete its app at https://fly.io/dashboard, or install ade again: $REINSTALL"
   elif [ -d "$CONF_DIR" ]; then conf=1; fi
   while IFS="$TAB" read -r n h; do [ -n "$n" ] && plan="$plan  - stop orchestrator $n (hub $h)
